@@ -1,0 +1,5 @@
+2026/11/21-15:23:07.150 6db4 Creating DB C:\NYAYSETU\temp-modal-test\Default\EdgeCoupons/coupons_data.db since it was missing.
+2026/11/21-15:23:07.181 6db4 Reusing MANIFEST C:\NYAYSETU\temp-modal-test\Default\EdgeCoupons/coupons_data.db/MANIFEST-000001
+2026/11/21-15:23:07.565 76bc Level-0 table #5: started
+2026/11/21-15:23:07.573 76bc Level-0 table #5: 683273 bytes OK
+2026/11/21-15:23:07.581 76bc Delete type=0 #3

@@ -1,0 +1,6 @@
+2026/11/21-15:07:49.267 7034 Reusing MANIFEST C:\NYAYSETU\temp-edge-vault-test\Default\EdgeCoupons/coupons_data.db/MANIFEST-000001
+2026/11/21-15:07:49.268 7034 Recovering log #7
+2026/11/21-15:07:49.270 7034 Reusing old log C:\NYAYSETU\temp-edge-vault-test\Default\EdgeCoupons/coupons_data.db/000007.log 
+2026/11/21-15:07:49.470 8bc Level-0 table #11: started
+2026/11/21-15:07:49.480 8bc Level-0 table #11: 683444 bytes OK
+2026/11/21-15:07:49.488 8bc Delete type=0 #7
