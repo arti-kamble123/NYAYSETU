@@ -374,3 +374,128 @@ html:has(.landing-page-root) {
     box-shadow: none !important;
   }
 }
+
+/* ============================================================================
+   RESPONSIVE OPTIMIZATION FOR NYAYSETU LANDING PAGE (320px - 1024px+)
+   Strictly scoped under .landing-page-root so desktop & dashboards stay intact
+   ============================================================================ */
+.landing-page-root {
+  overflow-x: clip;
+  width: 100%;
+  max-width: 100vw;
+}
+
+.landing-page-root section[id] {
+  scroll-margin-top: 76px;
+}
+
+.landing-page-root img,
+.landing-page-root video {
+  object-fit: cover;
+}
+
+/* Horizontal pill scroller for compact mobile controls */
+.landing-scroll-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  max-width: 100%;
+  padding-bottom: 4px;
+}
+
+.landing-scroll-pills::-webkit-scrollbar {
+  display: none;
+}
+
+/* Touch devices: smooth tap feedback without desktop 3D tilt jitter */
+@media (hover: none), (max-width: 767px) {
+  .landing-touch-card:active {
+    transform: scale(0.985) !important;
+  }
+
+  .social-icon-btn {
+    width: 42px;
+    height: 42px;
+  }
+}
+
+/* Tablet Breakpoint (768px - 1023px) */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .landing-hero-title {
+    font-size: clamp(2.5rem, 5vw, 3.25rem);
+    line-height: 1.15;
+  }
+
+  .landing-section-title {
+    font-size: clamp(1.75rem, 3.6vw, 2.25rem);
+  }
+}
+
+/* Large Mobile (431px - 767px) */
+@media (max-width: 767px) {
+  .landing-page-root section[id] {
+    scroll-margin-top: 64px;
+  }
+
+  .landing-hero-title {
+    font-size: clamp(1.9rem, 6.8vw, 2.5rem);
+    line-height: 1.16;
+  }
+
+  .landing-hero-subtitle {
+    font-size: clamp(0.875rem, 3.6vw, 1rem);
+    line-height: 1.6;
+  }
+
+  .landing-section-title {
+    font-size: clamp(1.5rem, 5.5vw, 2rem);
+    line-height: 1.2;
+  }
+
+  .landing-page-root input,
+  .landing-page-root select,
+  .landing-page-root textarea {
+    font-size: 16px;
+  }
+
+  .landing-mobile-drawer {
+    max-height: calc(100dvh - 64px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Standard Mobile (375px - 430px) */
+@media (max-width: 430px) {
+  .landing-hero-title {
+    font-size: clamp(1.75rem, 7.2vw, 2.15rem);
+  }
+
+  .landing-stat-value {
+    font-size: clamp(1.25rem, 5.5vw, 1.5rem);
+  }
+}
+
+/* Small Mobile (320px - 374px) */
+@media (max-width: 374px) {
+  .landing-hero-title {
+    font-size: clamp(1.55rem, 7.5vw, 1.8rem);
+    line-height: 1.18;
+  }
+
+  .landing-hero-search-form {
+    padding: 6px;
+  }
+
+  .landing-hero-search-btn {
+    padding: 0.55rem 0.75rem !important;
+    font-size: 12px !important;
+  }
+
+  .landing-section-title {
+    font-size: clamp(1.35rem, 6vw, 1.55rem);
+  }
+}

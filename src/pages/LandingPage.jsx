@@ -47,16 +47,20 @@ import {
 // ============================================================================
 // SCROLL-TRIGGERED REVEAL HOOK & WRAPPER
 // ============================================================================
-const useInView = (threshold = 0.12, triggerOnce = true) => {
+const useInView = (threshold = 0.01, triggerOnce = true) => {
   const ref = useRef(null);
   const [isInView, setIsInView] = useState(false);
 
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setIsInView(true);
+      return;
+    }
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) {
+        if (entry.isIntersecting || entry.boundingClientRect.top <= (window.innerHeight || 900) + 140) {
           setIsInView(true);
           if (triggerOnce) {
             observer.unobserve(node);
@@ -65,7 +69,7 @@ const useInView = (threshold = 0.12, triggerOnce = true) => {
           setIsInView(false);
         }
       },
-      { threshold }
+      { threshold, rootMargin: '140px 0px 140px 0px' }
     );
     observer.observe(node);
     return () => observer.disconnect();
@@ -75,7 +79,7 @@ const useInView = (threshold = 0.12, triggerOnce = true) => {
 };
 
 const ScrollReveal = ({ children, className = '', delay = 0, direction = 'up' }) => {
-  const [ref, inView] = useInView(0.1, true);
+  const [ref, inView] = useInView(0.01, true);
 
   const getTransform = () => {
     if (inView) return 'translate3d(0, 0, 0)';
@@ -216,7 +220,7 @@ const HoloPersonaCard = ({
             ? 'transform 0.08s ease-out, box-shadow 0.2s ease-out'
             : 'transform 0.5s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.5s ease',
         }}
-        className={`relative isolate h-full p-6 sm:p-8 rounded-3xl bg-gradient-to-b from-[#0F2142] to-[#08152C] border ${themeConfig.border} flex flex-col justify-between space-y-6 overflow-hidden group transition-colors duration-300`}
+        className={`landing-touch-card min-w-0 relative isolate h-full p-5 sm:p-6 md:p-5 lg:p-8 rounded-3xl bg-gradient-to-b from-[#0F2142] to-[#08152C] border ${themeConfig.border} flex flex-col justify-between space-y-5 sm:space-y-6 overflow-hidden group transition-colors duration-300`}
       >
         {/* Holographic Foil Sheen */}
         <div
@@ -269,10 +273,10 @@ const HoloPersonaCard = ({
           <button
             type="button"
             onClick={onButtonClick}
-            className={`w-full py-3.5 px-4 rounded-xl ${themeConfig.btnBg} font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 group/btn active:scale-95 whitespace-nowrap`}
+            className={`w-full min-h-[46px] py-3.5 px-4 md:px-3 lg:px-4 rounded-xl ${themeConfig.btnBg} font-bold text-xs sm:text-sm md:text-xs lg:text-sm transition-all flex items-center justify-center gap-2 group/btn active:scale-95 text-center leading-snug`}
           >
             <span>{buttonText}</span>
-            <ChevronRight className="w-4 h-4 group-hover/btn:translate-x-1 transition-transform" />
+            <ChevronRight className="w-4 h-4 shrink-0 group-hover/btn:translate-x-1 transition-transform" />
           </button>
         </div>
       </div>
@@ -461,7 +465,7 @@ const InteractiveFeatureCard = ({
             ? 'transform 0.08s ease-out, box-shadow 0.25s ease-out, border-color 0.25s ease'
             : 'transform 0.5s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.5s ease, border-color 0.25s ease',
         }}
-        className="relative isolate h-full p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_8px_24px_-6px_rgba(10,25,47,0.08)] hover:shadow-[0_18px_36px_-10px_rgba(10,25,47,0.14)] flex flex-col justify-between space-y-4 overflow-hidden group transition-colors"
+        className="landing-touch-card min-w-0 relative isolate h-full p-5 sm:p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_8px_24px_-6px_rgba(10,25,47,0.08)] hover:shadow-[0_18px_36px_-10px_rgba(10,25,47,0.14)] flex flex-col justify-between space-y-4 overflow-hidden group transition-colors"
       >
         <div
           style={{
@@ -487,7 +491,7 @@ const InteractiveFeatureCard = ({
         <button
           type="button"
           onClick={onClick}
-          className="relative z-10 text-xs font-bold text-[#9A6F09] flex items-center gap-1 group-hover:translate-x-1 transition-transform pt-2 w-fit"
+          className="relative z-10 text-xs font-bold text-[#9A6F09] flex items-center gap-1.5 group-hover:translate-x-1 transition-transform py-1.5 min-h-[36px] w-fit"
         >
           <span>{actionText}</span>
           <ArrowRight className="w-3.5 h-3.5" />
@@ -557,15 +561,15 @@ const InteractiveStatutoryReference = ({ locale, navigate }) => {
   const curr = offences[selectedOffence];
 
   return (
-    <section className="py-16 sm:py-24 bg-gradient-to-b from-[#0A192F] via-[#0F2547] to-[#081529] relative overflow-hidden border-t border-[#D4AF37]/30">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 space-y-10">
+    <section className="py-14 sm:py-24 bg-gradient-to-b from-[#0A192F] via-[#0F2547] to-[#081529] relative overflow-hidden border-t border-[#D4AF37]/30">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 space-y-8 sm:space-y-10">
         <ScrollReveal>
           <div className="text-center max-w-3xl mx-auto space-y-3">
             <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#FEF3C7] text-xs font-bold tracking-wide">
               <Compass className="w-3.5 h-3.5 text-[#FBBF24]" />
               <span>{locale === 'mr' ? 'कायदे संदर्भ झलक' : 'Statutory Reference Preview'}</span>
             </div>
-            <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight">
+            <h2 className="landing-section-title text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight">
               {locale === 'mr'
                 ? 'BNS २०२३ आणि IPC कलमे तुलना'
                 : 'Quick Statutory Reference: BNS 2023 vs IPC'}
@@ -579,13 +583,13 @@ const InteractiveStatutoryReference = ({ locale, navigate }) => {
         </ScrollReveal>
 
         <ScrollReveal delay={100}>
-          <div className="rounded-3xl bg-gradient-to-b from-[#13294B] via-[#0D1E38] to-[#081426] border border-[#D4AF37]/45 shadow-[0_25px_70px_-15px_rgba(0,0,0,0.8)] overflow-hidden">
-            <div className="px-5 sm:px-6 py-4 bg-[#091529] border-b border-white/10 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full bg-rose-500/80" />
-                <div className="w-3 h-3 rounded-full bg-[#F59E0B]/80" />
-                <div className="w-3 h-3 rounded-full bg-emerald-500/80" />
-                <span className="ml-2 text-xs font-mono text-slate-400 font-semibold tracking-wider">
+          <div className="rounded-2xl sm:rounded-3xl bg-gradient-to-b from-[#13294B] via-[#0D1E38] to-[#081426] border border-[#D4AF37]/45 shadow-[0_25px_70px_-15px_rgba(0,0,0,0.8)] overflow-hidden">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-[#091529] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-rose-500/80 shrink-0" />
+                <div className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-[#F59E0B]/80 shrink-0" />
+                <div className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-emerald-500/80 shrink-0" />
+                <span className="ml-1.5 sm:ml-2 text-[11px] sm:text-xs font-mono text-slate-400 font-semibold tracking-wider truncate">
                   NYAYSETU LEGAL LIBRARY
                 </span>
               </div>
@@ -593,74 +597,80 @@ const InteractiveStatutoryReference = ({ locale, navigate }) => {
               <button
                 type="button"
                 onClick={() => navigate('/acts-browser')}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/40 text-[#FEF3C7] text-xs font-bold transition-all"
+                className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/40 text-[#FEF3C7] text-xs font-bold transition-all min-h-[38px]"
               >
-                <BookOpen className="w-3.5 h-3.5 text-[#FBBF24]" />
+                <BookOpen className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
                 <span>{locale === 'mr' ? 'संपूर्ण ग्रंथालय उघडा' : 'Open Legal Library'}</span>
               </button>
             </div>
 
-            <div className="p-6 sm:p-8 space-y-6">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-slate-400 mr-1 flex items-center gap-1">
+            <div className="p-4 sm:p-8 space-y-5 sm:space-y-6">
+              <div className="space-y-2 sm:space-y-0">
+                <span className="text-xs font-semibold text-slate-400 flex items-center gap-1.5 sm:hidden">
                   <Scale className="w-3.5 h-3.5 text-[#FBBF24]" />
                   <span>{locale === 'mr' ? 'विषय निवडा:' : 'Select Offence:'}</span>
                 </span>
-                {offences.map((off, idx) => (
-                  <button
-                    type="button"
-                    key={off.id}
-                    onClick={() => setSelectedOffence(idx)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border ${
-                      selectedOffence === idx
-                        ? 'bg-[#F59E0B]/20 border-[#F59E0B] text-[#FEF3C7]'
-                        : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-slate-200 hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    {off.name}
-                  </button>
-                ))}
+                <div className="landing-scroll-pills sm:flex-wrap sm:overflow-visible sm:pb-0">
+                  <span className="hidden sm:flex text-xs font-semibold text-slate-400 mr-1 items-center gap-1 shrink-0">
+                    <Scale className="w-3.5 h-3.5 text-[#FBBF24]" />
+                    <span>{locale === 'mr' ? 'विषय निवडा:' : 'Select Offence:'}</span>
+                  </span>
+                  {offences.map((off, idx) => (
+                    <button
+                      type="button"
+                      key={off.id}
+                      onClick={() => setSelectedOffence(idx)}
+                      className={`shrink-0 px-3 py-2 rounded-xl text-xs font-bold transition-all border min-h-[36px] ${
+                        selectedOffence === idx
+                          ? 'bg-[#F59E0B]/20 border-[#F59E0B] text-[#FEF3C7]'
+                          : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-slate-200 hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {off.name}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-11 gap-4 items-center">
-                <div className="lg:col-span-5 p-6 rounded-2xl bg-[#0E1132]/90 border border-white/10 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 rounded-md bg-white/10 text-slate-300 text-[11px] font-mono font-bold">
+              <div className="grid grid-cols-1 lg:grid-cols-11 gap-3 sm:gap-4 items-center">
+                <div className="lg:col-span-5 p-4 sm:p-6 rounded-2xl bg-[#0E1132]/90 border border-white/10 space-y-2.5 sm:space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="px-2.5 py-1 rounded-md bg-white/10 text-slate-300 text-[10px] sm:text-[11px] font-mono font-bold">
                       PRIOR REFERENCE
                     </span>
-                    <span className="text-xs text-slate-400 font-semibold">IPC 1860 / Special Act</span>
+                    <span className="text-[11px] sm:text-xs text-slate-400 font-semibold">IPC 1860 / Special Act</span>
                   </div>
-                  <h4 className="text-xl sm:text-2xl font-black text-slate-200 tracking-tight">
+                  <h4 className="text-lg sm:text-2xl font-black text-slate-200 tracking-tight break-words">
                     {curr.ipc}
                   </h4>
                   <p className="text-xs text-slate-400 leading-relaxed">{curr.ipcDesc}</p>
                 </div>
 
-                <div className="lg:col-span-1 flex items-center justify-center py-1">
-                  <div className="w-10 h-10 rounded-full bg-[#F59E0B]/20 border border-[#F59E0B]/50 flex items-center justify-center text-[#FBBF24]">
-                    <ArrowRight className="w-5 h-5" />
+                <div className="lg:col-span-1 flex items-center justify-center py-0.5 lg:py-1">
+                  <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#F59E0B]/20 border border-[#F59E0B]/50 flex items-center justify-center text-[#FBBF24]">
+                    <ArrowRight className="w-4 h-4 sm:w-5 sm:h-5 rotate-90 lg:rotate-0 transition-transform" />
                   </div>
                 </div>
 
-                <div className="lg:col-span-5 p-6 rounded-2xl bg-gradient-to-br from-[#121647] to-[#0D102E] border border-[#F59E0B]/60 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 rounded-md bg-[#F59E0B]/20 text-[#FBBF24] text-[11px] font-mono font-bold">
+                <div className="lg:col-span-5 p-4 sm:p-6 rounded-2xl bg-gradient-to-br from-[#121647] to-[#0D102E] border border-[#F59E0B]/60 space-y-2.5 sm:space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="px-2.5 py-1 rounded-md bg-[#F59E0B]/20 text-[#FBBF24] text-[10px] sm:text-[11px] font-mono font-bold">
                       BNS 2023 ENACTED
                     </span>
-                    <span className="text-xs text-[#FEF3C7] font-semibold">Current Statute</span>
+                    <span className="text-[11px] sm:text-xs text-[#FEF3C7] font-semibold">Current Statute</span>
                   </div>
-                  <h4 className="text-xl sm:text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#FEF3C7] via-[#F59E0B] to-[#E5C058]">
+                  <h4 className="text-lg sm:text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#FEF3C7] via-[#F59E0B] to-[#E5C058] break-words">
                     {curr.bns}
                   </h4>
                   <p className="text-xs text-slate-200 leading-relaxed">{curr.bnsDesc}</p>
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-4 text-xs">
-                <div className="flex flex-wrap items-center gap-5">
-                  <div>
+              <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-start sm:items-center gap-3.5 sm:gap-5 w-full lg:w-auto">
+                  <div className="col-span-2 sm:col-span-1">
                     <span className="text-slate-400 block text-[10px] uppercase font-mono">Penalty</span>
-                    <span className="font-bold text-white">{curr.punishment}</span>
+                    <span className="font-bold text-white leading-snug">{curr.punishment}</span>
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[10px] uppercase font-mono">Bail Status</span>
@@ -670,7 +680,7 @@ const InteractiveStatutoryReference = ({ locale, navigate }) => {
                     <span className="text-slate-400 block text-[10px] uppercase font-mono">Classification</span>
                     <span className="font-bold text-emerald-300">{curr.cognizable}</span>
                   </div>
-                  <div>
+                  <div className="col-span-2 sm:col-span-1">
                     <span className="text-slate-400 block text-[10px] uppercase font-mono">Triable By</span>
                     <span className="font-bold text-sky-300">{curr.court}</span>
                   </div>
@@ -679,7 +689,7 @@ const InteractiveStatutoryReference = ({ locale, navigate }) => {
                 <button
                   type="button"
                   onClick={() => navigate('/acts-browser')}
-                  className="px-4 py-2 rounded-xl bg-[#F59E0B] text-[#080A1A] font-bold text-xs hover:brightness-110 transition-all flex items-center gap-1.5"
+                  className="w-full lg:w-auto min-h-[42px] px-4 py-2.5 rounded-xl bg-[#F59E0B] text-[#080A1A] font-bold text-xs hover:brightness-110 transition-all flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <span>{locale === 'mr' ? 'कायदे वाचा' : 'Browse Indian Acts'}</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -726,6 +736,9 @@ export const LandingPage = () => {
   // Legal Policy Modal State ('privacy' | 'terms' | null)
   const [activePolicyModal, setActivePolicyModal] = useState(null);
 
+  // Mobile Collapsible Footer Groups ('portals' | 'capabilities' | 'explore' | null)
+  const [openFooterGroup, setOpenFooterGroup] = useState(null);
+
   const videoRef = useRef(null);
 
   useEffect(() => {
@@ -768,6 +781,15 @@ export const LandingPage = () => {
     { href: '#how-it-works', label: locale === 'mr' ? 'कार्यपद्धती' : 'How It Works' },
     { href: '#plans', label: locale === 'mr' ? 'योजना' : 'Plans' },
     { href: '#contact', label: locale === 'mr' ? 'संपर्क' : 'Contact' },
+  ];
+
+  const mobileNavItems = [
+    { href: '#portals', label: locale === 'mr' ? 'पोर्टल्स व सेवा' : 'Portals & Services' },
+    { href: '#features', label: locale === 'mr' ? 'प्रमुख वैशिष्ट्ये' : 'Core Features' },
+    { href: '#about', label: locale === 'mr' ? 'न्यायसेतू बद्दल' : 'About' },
+    { href: '#how-it-works', label: locale === 'mr' ? 'कार्यपद्धती' : 'How It Works' },
+    { href: '#plans', label: locale === 'mr' ? 'सदस्यत्व योजना' : 'Subscription Plans' },
+    { href: '#contact', label: locale === 'mr' ? 'मदत व संपर्क' : 'Help & Support' },
   ];
 
   const handlePortalEntry = async (role = AppConstants.roleAdvocate, mode = 'login') => {
@@ -1016,44 +1038,47 @@ export const LandingPage = () => {
       {/* 1. STICKY TOP NAVIGATION BAR                                          */}
       {/* ===================================================================== */}
       <header className="sticky top-0 z-50 bg-[#061427]/95 backdrop-blur-md border-b border-[#D4AF37]/25 transition-all">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-2 sm:gap-4">
           {/* Logo & Title */}
           <div
-            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="flex items-center gap-3 cursor-pointer group shrink-0"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="flex items-center gap-2.5 sm:gap-3 cursor-pointer group shrink-0 min-w-0"
           >
-            <div className="w-11 h-11 rounded-full p-0.5 bg-gradient-to-tr from-[#F59E0B] via-[#FFFBEB] to-[#8C6810] shadow-[0_0_15px_rgba(245,158,11,0.35)] group-hover:scale-105 transition-transform duration-300 shrink-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full p-0.5 bg-gradient-to-tr from-[#F59E0B] via-[#FFFBEB] to-[#8C6810] shadow-[0_0_15px_rgba(245,158,11,0.35)] group-hover:scale-105 transition-transform duration-300 shrink-0">
               <img
                 src={nyaysetuLogoImg}
                 alt="NyaySetu Emblem"
                 className="w-full h-full object-cover rounded-full bg-[#0D102E]"
               />
             </div>
-            <div className="whitespace-nowrap">
+            <div className="whitespace-nowrap min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="font-extrabold text-lg sm:text-xl tracking-[0.12em] text-transparent bg-clip-text bg-gradient-to-r from-[#FEF3C7] via-[#F59E0B] to-[#E5C058]">
+                <span className="font-extrabold text-base sm:text-xl tracking-[0.1em] sm:tracking-[0.12em] text-transparent bg-clip-text bg-gradient-to-r from-[#FEF3C7] via-[#F59E0B] to-[#E5C058]">
                   NYAYSETU
                 </span>
                 <span className="text-xs font-semibold text-slate-300 hidden sm:inline">
                   न्यायसेतू
                 </span>
               </div>
-              <p className="text-[10px] tracking-wider text-slate-400 font-medium -mt-0.5">
+              <p className="text-[9.5px] sm:text-[10px] tracking-wider text-slate-400 font-medium -mt-0.5 truncate">
                 {locale === 'mr' ? 'डिजिटल विधी व्यासपीठ' : 'Digital Legal Ecosystem'}
               </p>
             </div>
           </div>
 
-          {/* Center Nav Links */}
+          {/* Center Nav Links (Desktop) */}
           <GooeyNav items={navItems} />
 
-          {/* Right Actions */}
+          {/* Right Actions (Tablet/Desktop) */}
           <div className="hidden sm:flex items-center gap-2.5 shrink-0">
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setLangDropdownOpen(!langDropdownOpen)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-medium text-slate-200 transition-all whitespace-nowrap"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-medium text-slate-200 transition-all whitespace-nowrap min-h-[38px]"
                 title="Change Language"
               >
                 <Globe className="w-3.5 h-3.5 text-[#FBBF24]" />
@@ -1115,11 +1140,13 @@ export const LandingPage = () => {
             )}
           </div>
 
-          {/* Mobile Menu Trigger */}
+          {/* Mobile Menu Trigger (Accessible 44x44 touch target) */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="xl:hidden p-2 rounded-xl bg-white/5 text-[#FBBF24] border border-white/10 hover:bg-white/10"
+            aria-expanded={mobileMenuOpen}
+            aria-label="Toggle navigation menu"
+            className="xl:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-white/5 text-[#FBBF24] border border-white/15 hover:bg-white/10 active:scale-95 transition-all shrink-0"
             title="Toggle Menu"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -1128,31 +1155,34 @@ export const LandingPage = () => {
 
         {/* Mobile Drawer */}
         {mobileMenuOpen && (
-          <div className="xl:hidden bg-[#0A1830] border-b border-white/10 px-4 pt-3 pb-6 space-y-3 animate-fadeIn">
-            <nav className="flex flex-col space-y-1.5 text-sm font-medium text-slate-200">
-              {navItems.map((item) => (
+          <div className="landing-mobile-drawer xl:hidden bg-[#08172E]/98 backdrop-blur-lg border-b border-[#D4AF37]/30 px-4 pt-3 pb-6 space-y-4 animate-fadeIn shadow-2xl">
+            <nav aria-label="Mobile Navigation" className="flex flex-col space-y-1 text-sm font-medium text-slate-200">
+              {mobileNavItems.map((item) => (
                 <a
                   key={item.href}
                   href={item.href}
                   onClick={() => setMobileMenuOpen(false)}
-                  className="py-2 px-3 rounded-lg hover:bg-white/5 hover:text-[#FBBF24]"
+                  className="py-2.5 px-3.5 min-h-[44px] rounded-xl hover:bg-white/5 active:bg-white/10 hover:text-[#FBBF24] flex items-center justify-between transition-colors"
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  <ChevronRight className="w-4 h-4 text-[#D4AF37]/70" />
                 </a>
               ))}
             </nav>
 
-            <div className="pt-3 border-t border-white/10 flex flex-col gap-2.5">
-              <div className="flex items-center justify-between pb-1">
-                <span className="text-xs text-slate-400">Language / भाषा:</span>
-                <div className="flex gap-1.5">
+            <div className="pt-3 border-t border-white/10 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <span className="text-xs font-medium text-slate-400">Language / भाषा:</span>
+                <div className="flex flex-wrap gap-1.5">
                   {languages.map((l) => (
                     <button
                       type="button"
                       key={l.code}
                       onClick={() => setLocale(l.code)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                        locale === l.code ? 'bg-[#F59E0B] text-[#080A1A]' : 'bg-white/5 text-slate-300'
+                      className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold transition-colors ${
+                        locale === l.code
+                          ? 'bg-[#F59E0B] text-[#080A1A]'
+                          : 'bg-white/5 text-slate-300 hover:bg-white/10'
                       }`}
                     >
                       {l.name}
@@ -1168,19 +1198,20 @@ export const LandingPage = () => {
                     setMobileMenuOpen(false);
                     navigate('/dashboard');
                   }}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-center font-bold text-xs text-[#080A1A]"
+                  className="w-full min-h-[44px] py-3 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-center font-bold text-xs text-[#080A1A] shadow-md flex items-center justify-center gap-2"
                 >
-                  {locale === 'mr' ? 'डॅशबोर्ड उघडा' : 'Launch Dashboard'}
+                  <LayoutDashboard className="w-4 h-4" />
+                  <span>{locale === 'mr' ? 'डॅशबोर्ड उघडा' : 'Launch Dashboard'}</span>
                 </button>
               ) : (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => {
                       setMobileMenuOpen(false);
                       navigate('/login');
                     }}
-                    className="py-2.5 rounded-xl border border-white/20 text-center font-bold text-xs text-white hover:bg-white/5"
+                    className="min-h-[44px] py-3 rounded-xl border border-white/25 text-center font-bold text-xs text-white hover:bg-white/5 active:scale-95 transition-all"
                   >
                     {locale === 'mr' ? 'साइन इन' : 'Sign In'}
                   </button>
@@ -1190,7 +1221,7 @@ export const LandingPage = () => {
                       setMobileMenuOpen(false);
                       navigate('/login?mode=register');
                     }}
-                    className="py-2.5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-center font-bold text-xs text-[#080A1A] shadow-md"
+                    className="min-h-[44px] py-3 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-center font-bold text-xs text-[#080A1A] shadow-md active:scale-95 transition-all"
                   >
                     {locale === 'mr' ? 'सुरू करा' : 'Get Started'}
                   </button>
@@ -1206,7 +1237,7 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       <section
         onMouseMove={handleHeroMouseMove}
-        className="relative min-h-[600px] sm:min-h-[680px] lg:min-h-[730px] flex items-center justify-center pt-14 pb-18 sm:pt-20 sm:pb-24 overflow-hidden"
+        className="relative min-h-[540px] sm:min-h-[680px] lg:min-h-[730px] flex items-center justify-center pt-10 pb-14 sm:pt-20 sm:pb-24 overflow-hidden"
       >
         <div className="absolute inset-0 overflow-hidden pointer-events-none select-none">
           <video
@@ -1219,7 +1250,7 @@ export const LandingPage = () => {
             playsInline
             className="w-full h-full object-cover object-center scale-105 opacity-95 filter brightness-[0.82] contrast-[1.06]"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#061427] via-[#061427]/35 to-[#061427]/65" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#061427] via-[#061427]/55 sm:via-[#061427]/35 to-[#061427]/75 sm:to-[#061427]/65" />
           <div
             className="absolute inset-0 pointer-events-none transition-opacity duration-300"
             style={{
@@ -1229,11 +1260,11 @@ export const LandingPage = () => {
         </div>
 
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 w-full text-center">
-          <div className="flex flex-col items-center space-y-6">
+          <div className="flex flex-col items-center space-y-5 sm:space-y-6">
             {/* Platform Identity Badge */}
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#0A192F]/85 border border-[#F59E0B]/50 shadow-lg backdrop-blur-md animate-fadeIn animate-pulse-gold">
-              <Scale className="w-3.5 h-3.5 text-[#FBBF24]" />
-              <span className="text-xs sm:text-[13px] font-semibold text-[#FEF3C7] tracking-wide">
+            <div className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-1.5 rounded-full bg-[#0A192F]/85 border border-[#F59E0B]/50 shadow-lg backdrop-blur-md animate-fadeIn animate-pulse-gold max-w-full">
+              <Scale className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+              <span className="text-[11px] sm:text-[13px] font-semibold text-[#FEF3C7] tracking-wide">
                 {locale === 'mr'
                   ? 'वकील, क्लायंट आणि नागरिकांसाठी एकात्मिक विधी पोर्टल'
                   : 'Unified Legal Platform for Advocates, Clients & Citizens'}
@@ -1241,22 +1272,22 @@ export const LandingPage = () => {
             </div>
 
             {/* Required Headline */}
-            <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.15] text-white max-w-4xl">
+            <h1 className="landing-hero-title text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.15] text-white max-w-4xl">
               {locale === 'mr' ? (
                 <>
-                  न्याय सर्वांसाठी, <br className="hidden sm:inline" />
+                  न्याय सर्वांसाठी, <br className="hidden min-[360px]:inline" />
                   <span className="animate-shimmer-text">तंत्रज्ञानाने सक्षम.</span>
                 </>
               ) : (
                 <>
-                  Democratizing Justice. <br className="hidden sm:inline" />
+                  Democratizing Justice. <br className="hidden min-[360px]:inline" />
                   <span className="animate-shimmer-text">Empowering India.</span>
                 </>
               )}
             </h1>
 
             {/* Subtitle */}
-            <p className="text-sm sm:text-base lg:text-lg text-slate-100 font-normal leading-relaxed max-w-2xl mx-auto drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)]">
+            <p className="landing-hero-subtitle text-sm sm:text-base lg:text-lg text-slate-100 font-normal leading-relaxed max-w-2xl mx-auto drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)]">
               {locale === 'mr'
                 ? 'न्यायसेतू वकील, क्लायंट आणि नागरिकांना एकत्र आणते — केस व्यवस्थापन, सुनावणी तारखा, सल्लामसलत विनंत्या, दस्तऐवज अपलोड आणि भारतीय कायदे संशोधनासह.'
                 : 'NyaySetu connects Advocates, Clients, and Citizens through structured case management, consultation booking, hearing date tracking, document sharing, and indexed Indian statutory research.'}
@@ -1265,10 +1296,10 @@ export const LandingPage = () => {
             {/* Bare Acts Quick Search */}
             <form
               onSubmit={handleSearchSubmit}
-              className="w-full max-w-2xl flex items-center bg-[#09172E]/90 backdrop-blur-md border border-[#F59E0B]/55 rounded-2xl p-2 shadow-[0_12px_40px_rgba(0,0,0,0.55)] focus-within:ring-2 focus-within:ring-[#F59E0B]/60 transition-all duration-300"
+              className="landing-hero-search-form w-full max-w-2xl flex items-center gap-1.5 sm:gap-2 bg-[#09172E]/90 backdrop-blur-md border border-[#F59E0B]/55 rounded-2xl p-1.5 sm:p-2 shadow-[0_12px_40px_rgba(0,0,0,0.55)] focus-within:ring-2 focus-within:ring-[#F59E0B]/60 transition-all duration-300"
             >
-              <div className="pl-3.5 pr-2 text-slate-400">
-                <Search className="w-5 h-5 text-[#FBBF24]" />
+              <div className="pl-2.5 sm:pl-3.5 pr-1 text-slate-400 shrink-0">
+                <Search className="w-4 h-4 sm:w-5 sm:h-5 text-[#FBBF24]" />
               </div>
               <input
                 type="text"
@@ -1276,21 +1307,21 @@ export const LandingPage = () => {
                 onChange={(e) => setDemoQuery(e.target.value)}
                 placeholder={
                   locale === 'mr'
-                    ? 'कायदा किंवा कलम शोधा (उदा. BNS 103, Sec 138, Constitution)...'
-                    : 'Search Bare Acts (e.g., BNS 103, Sec 138, Consumer Protection)...'
+                    ? 'कायदा किंवा कलम शोधा (उदा. BNS 103, Sec 138)...'
+                    : 'Search Bare Acts (e.g., BNS 103, Sec 138)...'
                 }
-                className="flex-1 bg-transparent text-xs sm:text-sm text-white placeholder:text-slate-300 outline-none font-medium"
+                className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-white placeholder:text-slate-300 outline-none font-medium py-2"
               />
               <button
                 type="submit"
-                className="px-5 py-2.5 sm:px-6 sm:py-3 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-[#080A1A] font-bold text-xs sm:text-sm transition-all hover:brightness-105 active:scale-95 shrink-0 shadow-md whitespace-nowrap"
+                className="landing-hero-search-btn min-h-[40px] sm:min-h-[44px] px-4 py-2 sm:px-6 sm:py-3 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-[#080A1A] font-bold text-xs sm:text-sm transition-all hover:brightness-105 active:scale-95 shrink-0 shadow-md whitespace-nowrap"
               >
                 {locale === 'mr' ? 'शोधा' : 'Search Act'}
               </button>
             </form>
 
             {/* Quick Statute Tags */}
-            <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+            <div className="w-full flex flex-wrap items-center justify-center gap-2 text-xs">
               <span className="text-slate-300 font-medium flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-[#FBBF24]" />
                 <span className="text-[11px] text-[#FBBF24] font-semibold">
@@ -1310,7 +1341,7 @@ export const LandingPage = () => {
                     setDemoQuery(pill.query);
                     navigate(`/acts-browser?q=${encodeURIComponent(pill.query)}`);
                   }}
-                  className="px-3 py-1 rounded-full bg-white/[0.06] hover:bg-[#F59E0B]/20 border border-white/15 hover:border-[#F59E0B]/60 text-slate-200 hover:text-[#FEF3C7] text-[11px] font-medium transition-all active:scale-95"
+                  className="px-3 py-1.5 min-h-[34px] rounded-full bg-white/[0.06] hover:bg-[#F59E0B]/20 border border-white/15 hover:border-[#F59E0B]/60 text-slate-200 hover:text-[#FEF3C7] text-[11px] font-medium transition-all active:scale-95"
                 >
                   {pill.label}
                 </button>
@@ -1318,54 +1349,54 @@ export const LandingPage = () => {
             </div>
 
             {/* Three Clear Portal Buttons */}
-            <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 pt-2">
+            <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-4 pt-2">
               <button
                 type="button"
                 onClick={() => handlePortalEntry(AppConstants.roleAdvocate, 'login')}
-                className="px-6 py-3.5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-[#080A1A] font-bold text-sm shadow-lg hover:shadow-[0_0_25px_rgba(245,158,11,0.45)] hover:brightness-105 hover:scale-[1.03] transition-all active:scale-95 flex items-center gap-2 group whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[46px] px-6 py-3.5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-[#080A1A] font-bold text-sm shadow-lg hover:shadow-[0_0_25px_rgba(245,158,11,0.45)] hover:brightness-105 hover:scale-[1.03] transition-all active:scale-95 flex items-center justify-center gap-2 group whitespace-nowrap"
               >
-                <Briefcase className="w-4 h-4" />
+                <Briefcase className="w-4 h-4 shrink-0" />
                 <span>{locale === 'mr' ? 'वकील पोर्टल' : 'Advocate Portal'}</span>
-                <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                <ArrowRight className="w-4 h-4 shrink-0 group-hover:translate-x-1 transition-transform" />
               </button>
 
               <button
                 type="button"
                 onClick={() => handlePortalEntry(AppConstants.roleClient, 'login')}
-                className="px-6 py-3.5 rounded-xl bg-[#0D1E38]/90 hover:bg-[#13294B] text-white font-bold text-sm border border-sky-400/40 hover:border-sky-300 shadow-lg backdrop-blur-sm hover:scale-[1.03] transition-all active:scale-95 flex items-center gap-2 group whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[46px] px-6 py-3.5 rounded-xl bg-[#0D1E38]/90 hover:bg-[#13294B] text-white font-bold text-sm border border-sky-400/40 hover:border-sky-300 shadow-lg backdrop-blur-sm hover:scale-[1.03] transition-all active:scale-95 flex items-center justify-center gap-2 group whitespace-nowrap"
               >
-                <ShieldCheck className="w-4 h-4 text-sky-400" />
+                <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
                 <span>{locale === 'mr' ? 'क्लायंट पोर्टल' : 'Client Portal'}</span>
-                <ArrowRight className="w-4 h-4 text-sky-300 group-hover:translate-x-1 transition-transform" />
+                <ArrowRight className="w-4 h-4 text-sky-300 shrink-0 group-hover:translate-x-1 transition-transform" />
               </button>
 
               <button
                 type="button"
                 onClick={() => handlePortalEntry(AppConstants.roleCitizen, 'login')}
-                className="px-6 py-3.5 rounded-xl bg-[#0D1E38]/90 hover:bg-[#13294B] text-white font-bold text-sm border border-emerald-400/40 hover:border-emerald-300 shadow-lg backdrop-blur-sm hover:scale-[1.03] transition-all active:scale-95 flex items-center gap-2 group whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[46px] px-6 py-3.5 rounded-xl bg-[#0D1E38]/90 hover:bg-[#13294B] text-white font-bold text-sm border border-emerald-400/40 hover:border-emerald-300 shadow-lg backdrop-blur-sm hover:scale-[1.03] transition-all active:scale-95 flex items-center justify-center gap-2 group whitespace-nowrap"
               >
-                <Users className="w-4 h-4 text-emerald-400" />
+                <Users className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>{locale === 'mr' ? 'नागरिक पोर्टल' : 'Citizen Portal'}</span>
-                <ArrowRight className="w-4 h-4 text-emerald-300 group-hover:translate-x-1 transition-transform" />
+                <ArrowRight className="w-4 h-4 text-emerald-300 shrink-0 group-hover:translate-x-1 transition-transform" />
               </button>
             </div>
 
             {/* Verified Capability Badges */}
-            <div className="pt-2 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-200 font-medium">
-              <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
-                <Scale className="w-4 h-4 text-[#FBBF24]" />
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-[11px] sm:text-xs text-slate-200 font-medium">
+              <span className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
+                <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FBBF24] shrink-0" />
                 <span>{locale === 'mr' ? '३ समर्पित पोर्टल्स' : '3 Dedicated Portals'}</span>
               </span>
-              <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
-                <BookOpen className="w-4 h-4 text-[#FBBF24]" />
+              <span className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
+                <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FBBF24] shrink-0" />
                 <span>{locale === 'mr' ? 'BNS, BNSS व BSA २०२३' : 'BNS, BNSS & BSA 2023'}</span>
               </span>
-              <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
-                <Globe className="w-4 h-4 text-sky-400" />
+              <span className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
+                <Globe className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400 shrink-0" />
                 <span>{locale === 'mr' ? 'इंग्रजी, हिन्दी व मराठी' : 'English, हिन्दी & मराठी'}</span>
               </span>
-              <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
+                <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
                 <span>{locale === 'mr' ? 'Firebase क्लाउड सिंक' : 'Firebase Auth & Cloud Sync'}</span>
               </span>
             </div>
@@ -1376,64 +1407,64 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 3. FACTUAL PLATFORM OVERVIEW STRIP                                    */}
       {/* ===================================================================== */}
-      <section className="py-12 bg-gradient-to-b from-[#FAF6EE] to-[#F3ECE0] border-y border-[#D4AF37]/30 relative">
+      <section className="py-10 sm:py-12 bg-gradient-to-b from-[#FAF6EE] to-[#F3ECE0] border-y border-[#D4AF37]/30 relative">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 text-center">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-6 text-center">
             <ScrollReveal delay={0}>
-              <div className="p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
-                <div className="w-10 h-10 mx-auto mb-3 rounded-xl bg-[#D4AF37]/15 flex items-center justify-center text-[#9A6F09] border border-[#D4AF37]/30">
+              <div className="h-full min-w-0 p-4 sm:p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
+                <div className="w-10 h-10 mx-auto mb-2.5 sm:mb-3 rounded-xl bg-[#D4AF37]/15 flex items-center justify-center text-[#9A6F09] border border-[#D4AF37]/30">
                   <Users className="w-5 h-5" />
                 </div>
-                <p className="text-2xl sm:text-3xl font-extrabold text-[#0A192F]">3 Portals</p>
+                <p className="landing-stat-value text-xl sm:text-3xl font-extrabold text-[#0A192F]">3 Portals</p>
                 <p className="text-xs sm:text-sm font-bold text-[#9A6F09] mt-1">
                   {locale === 'mr' ? 'भूमिकेनुसार कार्यप्रवाह' : 'Advocate • Client • Citizen'}
                 </p>
-                <p className="text-[11px] text-[#475569] mt-0.5">
+                <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
                   {locale === 'mr' ? 'प्रत्येक वापरकर्त्यासाठी स्वतंत्र व्यवस्था' : 'Role-tailored registration & workspace'}
                 </p>
               </div>
             </ScrollReveal>
 
             <ScrollReveal delay={80}>
-              <div className="p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
-                <div className="w-10 h-10 mx-auto mb-3 rounded-xl bg-[#D4AF37]/15 flex items-center justify-center text-[#9A6F09] border border-[#D4AF37]/30">
+              <div className="h-full min-w-0 p-4 sm:p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
+                <div className="w-10 h-10 mx-auto mb-2.5 sm:mb-3 rounded-xl bg-[#D4AF37]/15 flex items-center justify-center text-[#9A6F09] border border-[#D4AF37]/30">
                   <BookOpen className="w-5 h-5" />
                 </div>
-                <p className="text-2xl sm:text-3xl font-extrabold text-[#0A192F]">20 Statutes</p>
+                <p className="landing-stat-value text-xl sm:text-3xl font-extrabold text-[#0A192F]">20 Statutes</p>
                 <p className="text-xs sm:text-sm font-bold text-[#9A6F09] mt-1">
                   {locale === 'mr' ? 'सूचीबद्ध कायदे ग्रंथालय' : 'Indexed Legal Library'}
                 </p>
-                <p className="text-[11px] text-[#475569] mt-0.5">
+                <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
                   {locale === 'mr' ? 'संविधान, BNS, BNSS, BSA व विविध कायदे' : 'Constitution, BNS, BNSS, BSA & more'}
                 </p>
               </div>
             </ScrollReveal>
 
             <ScrollReveal delay={160}>
-              <div className="p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
-                <div className="w-10 h-10 mx-auto mb-3 rounded-xl bg-blue-600/10 flex items-center justify-center text-[#1B3B6F] border border-blue-600/20">
+              <div className="h-full min-w-0 p-4 sm:p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
+                <div className="w-10 h-10 mx-auto mb-2.5 sm:mb-3 rounded-xl bg-blue-600/10 flex items-center justify-center text-[#1B3B6F] border border-blue-600/20">
                   <Globe className="w-5 h-5" />
                 </div>
-                <p className="text-2xl sm:text-3xl font-extrabold text-[#0A192F]">3 Languages</p>
+                <p className="landing-stat-value text-xl sm:text-3xl font-extrabold text-[#0A192F]">3 Languages</p>
                 <p className="text-xs sm:text-sm font-bold text-[#1B3B6F] mt-1">
                   {locale === 'mr' ? 'त्रिभाषिक इंटरफेस' : 'English, हिन्दी & मराठी'}
                 </p>
-                <p className="text-[11px] text-[#475569] mt-0.5">
+                <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
                   {locale === 'mr' ? 'नागरिक व वकिलांसाठी सहज वापर' : 'Accessible interface across regions'}
                 </p>
               </div>
             </ScrollReveal>
 
             <ScrollReveal delay={240}>
-              <div className="p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-emerald-600 shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
-                <div className="w-10 h-10 mx-auto mb-3 rounded-xl bg-emerald-600/10 flex items-center justify-center text-emerald-700 border border-emerald-600/25">
+              <div className="h-full min-w-0 p-4 sm:p-6 rounded-2xl bg-white border border-[#E2D9C8] hover:border-emerald-600 shadow-[0_6px_20px_-6px_rgba(10,25,47,0.08)] hover:-translate-y-1 transition-all duration-300">
+                <div className="w-10 h-10 mx-auto mb-2.5 sm:mb-3 rounded-xl bg-emerald-600/10 flex items-center justify-center text-emerald-700 border border-emerald-600/25">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
-                <p className="text-2xl sm:text-3xl font-extrabold text-[#0A192F]">Real-Time</p>
+                <p className="landing-stat-value text-xl sm:text-3xl font-extrabold text-[#0A192F]">Real-Time</p>
                 <p className="text-xs sm:text-sm font-bold text-emerald-700 mt-1">
                   {locale === 'mr' ? 'क्लाउड केस व सल्ला सिंक' : 'Firebase Cloud Sync'}
                 </p>
-                <p className="text-[11px] text-[#475569] mt-0.5">
+                <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
                   {locale === 'mr' ? 'केस, सुनावणी व विनंती स्थिती अपडेट्स' : 'Case updates, documents & requests'}
                 </p>
               </div>
@@ -1445,14 +1476,14 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 4. DEDICATED PORTALS SECTION (#portals)                               */}
       {/* ===================================================================== */}
-      <section id="portals" className="py-20 sm:py-24 bg-[#EEF2F8] border-b border-slate-200 relative">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+      <section id="portals" className="py-16 sm:py-20 lg:py-24 bg-[#EEF2F8] border-b border-slate-200 relative">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12">
           <ScrollReveal>
             <div className="text-center max-w-3xl mx-auto space-y-3">
               <span className="text-xs font-bold uppercase tracking-[0.18em] text-[#9A6F09]">
                 {locale === 'mr' ? 'एकात्मिक विधी पोर्टल्स' : 'Role-Based Legal Portals'}
               </span>
-              <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
+              <h2 className="landing-section-title text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
                 {locale === 'mr'
                   ? 'प्रत्येक वापरकर्त्यासाठी स्वतंत्र व सुटसुटीत पोर्टल'
                   : 'Three Purpose-Built Portals for One Legal Ecosystem'}
@@ -1465,7 +1496,7 @@ export const LandingPage = () => {
             </div>
           </ScrollReveal>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 md:gap-4 lg:gap-8">
             <HoloPersonaCard
               index={0}
               theme="gold"
@@ -1555,7 +1586,7 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       <section
         id="about"
-        className="relative overflow-hidden py-20 sm:py-24 lg:py-28 bg-gradient-to-b from-[#FAF9F6] via-[#FDFBF7] to-[#F5EFE3] border-b border-[#E2D9C8]"
+        className="relative overflow-hidden py-16 sm:py-24 lg:py-28 bg-gradient-to-b from-[#FAF9F6] via-[#FDFBF7] to-[#F5EFE3] border-b border-[#E2D9C8]"
       >
         {/* Subtle Decorative Background Accents */}
         <div className="pointer-events-none absolute -top-24 -right-24 w-80 h-80 rounded-full bg-[#D4AF37]/10 blur-[110px]" />
@@ -1632,7 +1663,7 @@ export const LandingPage = () => {
 
               {/* Right Column: Premium Guiding Principles Card */}
               <div className="lg:col-span-6">
-                <div className="relative p-7 sm:p-9 rounded-3xl bg-gradient-to-br from-[#07152B] via-[#0C2142] to-[#132E57] border border-[#D4AF37]/50 hover:border-[#F59E0B]/80 shadow-[0_24px_60px_-15px_rgba(6,20,39,0.55)] hover:shadow-[0_28px_70px_-14px_rgba(6,20,39,0.7),0_0_30px_rgba(212,175,55,0.18)] hover:-translate-y-1 transition-all duration-300 space-y-6 overflow-hidden group">
+                <div className="relative p-5 sm:p-8 lg:p-9 rounded-3xl bg-gradient-to-br from-[#07152B] via-[#0C2142] to-[#132E57] border border-[#D4AF37]/50 hover:border-[#F59E0B]/80 shadow-[0_24px_60px_-15px_rgba(6,20,39,0.55)] hover:shadow-[0_28px_70px_-14px_rgba(6,20,39,0.7),0_0_30px_rgba(212,175,55,0.18)] hover:-translate-y-1 transition-all duration-300 space-y-5 sm:space-y-6 overflow-hidden group">
                   <div className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-[#F59E0B]/80 to-transparent" />
                   <div className="pointer-events-none absolute -top-20 -right-20 w-52 h-52 rounded-full bg-[#F59E0B]/10 blur-3xl" />
 
@@ -1687,7 +1718,7 @@ export const LandingPage = () => {
                     <button
                       type="button"
                       onClick={() => navigate('/login?mode=register')}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#F59E0B] via-[#FBBF24] to-[#E5C058] text-[#080A1A] font-bold text-xs shadow-[0_6px_18px_rgba(245,158,11,0.3)] hover:brightness-110 hover:shadow-[0_8px_24px_rgba(245,158,11,0.45)] active:scale-95 transition-all group/cta"
+                      className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#F59E0B] via-[#FBBF24] to-[#E5C058] text-[#080A1A] font-bold text-xs shadow-[0_6px_18px_rgba(245,158,11,0.3)] hover:brightness-110 hover:shadow-[0_8px_24px_rgba(245,158,11,0.45)] active:scale-95 transition-all group/cta"
                     >
                       <span>{locale === 'mr' ? 'खाते तयार करा' : 'Create Your Account'}</span>
                       <ArrowRight className="w-3.5 h-3.5 group-hover/cta:translate-x-0.5 transition-transform" />
@@ -1703,14 +1734,14 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 6. CORE FEATURES SECTION (#features)                                  */}
       {/* ===================================================================== */}
-      <section id="features" className="py-20 sm:py-24 bg-[#F7F3EA] relative">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+      <section id="features" className="py-16 sm:py-24 bg-[#F7F3EA] relative">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12">
           <ScrollReveal>
             <div className="text-center max-w-3xl mx-auto space-y-3">
               <span className="text-xs font-bold uppercase tracking-[0.18em] text-[#9A6F09]">
                 {locale === 'mr' ? 'प्रमुख वैशिष्ट्ये' : 'Core Features'}
               </span>
-              <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
+              <h2 className="landing-section-title text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
                 {locale === 'mr'
                   ? 'प्रभावी विधी व्यवस्थापनासाठी संपूर्ण डिजिटल साधने'
                   : 'Practical Tools Built for Everyday Legal Workflows'}
@@ -1723,7 +1754,7 @@ export const LandingPage = () => {
             </div>
           </ScrollReveal>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
             <InteractiveFeatureCard
               index={0}
               icon={Briefcase}
@@ -1823,14 +1854,14 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 7. HOW IT WORKS SECTION (#how-it-works)                               */}
       {/* ===================================================================== */}
-      <section id="how-it-works" className="py-20 sm:py-24 bg-[#07152B] border-t border-[#D4AF37]/25 relative">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-14">
+      <section id="how-it-works" className="py-16 sm:py-24 bg-[#07152B] border-t border-[#D4AF37]/25 relative">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-14">
           <ScrollReveal>
             <div className="text-center max-w-3xl mx-auto space-y-3">
               <span className="text-xs font-bold uppercase tracking-[0.18em] text-[#FBBF24]">
                 {locale === 'mr' ? 'कार्यपद्धती' : 'How It Works'}
               </span>
-              <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-white">
+              <h2 className="landing-section-title text-2xl sm:text-4xl font-bold tracking-tight text-white">
                 {locale === 'mr'
                   ? 'चार सोप्या टप्प्यांत न्यायसेतूचा वापर सुरू करा'
                   : 'How NyaySetu Works in Four Steps'}
@@ -1843,12 +1874,12 @@ export const LandingPage = () => {
             </div>
           </ScrollReveal>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             {howItWorksSteps.map((item, idx) => {
               const StepIcon = item.icon;
               return (
                 <ScrollReveal key={item.step} delay={idx * 90}>
-                  <div className="h-full p-6 rounded-2xl bg-gradient-to-b from-[#0E2242] to-[#09172E] border border-[#D4AF37]/30 hover:border-[#F59E0B]/70 shadow-lg hover:-translate-y-1.5 transition-all duration-300 flex flex-col justify-between space-y-4">
+                  <div className="landing-touch-card min-w-0 h-full p-5 sm:p-6 rounded-2xl bg-gradient-to-b from-[#0E2242] to-[#09172E] border border-[#D4AF37]/30 hover:border-[#F59E0B]/70 shadow-lg hover:-translate-y-1.5 transition-all duration-300 flex flex-col justify-between space-y-4">
                     <div className="space-y-4">
                       <div className="flex items-center justify-between">
                         <div className="w-11 h-11 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 flex items-center justify-center text-[#FBBF24]">
@@ -1875,14 +1906,14 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 8. SUBSCRIPTION PLANS SECTION (#plans)                                */}
       {/* ===================================================================== */}
-      <section id="plans" className="py-20 sm:py-24 bg-[#FAF6EE] border-t border-[#D4AF37]/30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+      <section id="plans" className="py-16 sm:py-24 bg-[#FAF6EE] border-t border-[#D4AF37]/30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12">
           <ScrollReveal>
             <div className="text-center max-w-3xl mx-auto space-y-3">
               <span className="text-xs font-bold uppercase tracking-[0.18em] text-[#9A6F09]">
                 {locale === 'mr' ? 'सदस्यत्व योजना' : 'Subscription Plans'}
               </span>
-              <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
+              <h2 className="landing-section-title text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
                 {locale === 'mr'
                   ? 'भूमिकेनुसार स्पष्ट व पारदर्शक प्रवेश योजना'
                   : 'Structured Plans Aligned With Your Portal'}
@@ -1895,11 +1926,11 @@ export const LandingPage = () => {
             </div>
           </ScrollReveal>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8 max-w-6xl mx-auto">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8 max-w-xl lg:max-w-6xl mx-auto">
             {subscriptionPlans.map((plan, idx) => (
               <ScrollReveal key={plan.name} delay={idx * 90}>
                 <div
-                  className={`h-full p-7 rounded-3xl flex flex-col justify-between space-y-6 transition-all duration-300 hover:-translate-y-1.5 ${
+                  className={`landing-touch-card min-w-0 h-full p-5 sm:p-7 rounded-3xl flex flex-col justify-between space-y-6 transition-all duration-300 hover:-translate-y-1.5 ${
                     plan.featured
                       ? 'bg-gradient-to-b from-[#0A192F] to-[#11294E] text-white border-2 border-[#D4AF37] shadow-[0_20px_50px_-12px_rgba(10,25,47,0.45)]'
                       : 'bg-white text-[#0A192F] border border-[#E2D9C8] hover:border-[#D4AF37] shadow-[0_8px_24px_-6px_rgba(10,25,47,0.08)]'
@@ -1969,7 +2000,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => handlePortalEntry(plan.role, 'register')}
-                    className={`w-full py-3.5 rounded-xl font-bold text-xs sm:text-sm transition-all active:scale-95 flex items-center justify-center gap-1.5 ${
+                    className={`w-full min-h-[46px] py-3.5 rounded-xl font-bold text-xs sm:text-sm transition-all active:scale-95 flex items-center justify-center gap-1.5 ${
                       plan.featured
                         ? 'bg-gradient-to-r from-[#F59E0B] to-[#FBBF24] text-[#080A1A] hover:brightness-110 shadow-lg'
                         : 'bg-[#0A192F] text-white hover:bg-[#13294B]'
@@ -1988,14 +2019,14 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 9. FAQ SECTION (#faq)                                                 */}
       {/* ===================================================================== */}
-      <section id="faq" className="py-20 sm:py-24 bg-[#0B1B34] border-t border-[#D4AF37]/30 relative">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
+      <section id="faq" className="py-16 sm:py-24 bg-[#0B1B34] border-t border-[#D4AF37]/30 relative">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8 sm:space-y-10">
           <ScrollReveal>
             <div className="text-center space-y-3">
               <span className="text-xs font-bold uppercase tracking-[0.18em] text-[#FBBF24]">
                 {locale === 'mr' ? 'नेहमी विचारले जाणारे प्रश्न' : 'Frequently Asked Questions'}
               </span>
-              <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-white">
+              <h2 className="landing-section-title text-2xl sm:text-4xl font-bold tracking-tight text-white">
                 {locale === 'mr' ? 'न्यायसेतू विषयी महत्त्वाचे प्रश्न' : 'Frequently Asked Questions'}
               </h2>
               <p className="text-xs sm:text-sm text-slate-300">
@@ -2021,9 +2052,10 @@ export const LandingPage = () => {
                     <button
                       type="button"
                       onClick={() => setOpenFaq(isOpen ? null : index)}
-                      className="w-full p-5 sm:p-6 text-left flex items-center justify-between gap-4 font-semibold text-sm sm:text-base text-white group"
+                      aria-expanded={isOpen}
+                      className="w-full p-4 sm:p-6 min-h-[54px] text-left flex items-center justify-between gap-3 sm:gap-4 font-semibold text-sm sm:text-base text-white group"
                     >
-                      <span className="group-hover:text-[#FEF3C7] transition-colors">{faq.q}</span>
+                      <span className="group-hover:text-[#FEF3C7] transition-colors leading-snug">{faq.q}</span>
                       <div
                         className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-transform duration-300 ${
                           isOpen
@@ -2050,14 +2082,14 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 10. CONTACT US SECTION (#contact)                                     */}
       {/* ===================================================================== */}
-      <section id="contact" className="py-20 sm:py-24 bg-[#EEF2F8] border-t border-slate-200 relative overflow-hidden">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12 relative z-10">
+      <section id="contact" className="py-16 sm:py-24 bg-[#EEF2F8] border-t border-slate-200 relative overflow-hidden">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12 relative z-10">
           <ScrollReveal>
             <div className="text-center max-w-3xl mx-auto space-y-3">
               <span className="text-xs font-bold uppercase tracking-[0.18em] text-[#9A6F09]">
                 {locale === 'mr' ? 'संपर्क साधा' : 'Contact Us'}
               </span>
-              <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
+              <h2 className="landing-section-title text-2xl sm:text-4xl font-bold tracking-tight text-[#0A192F]">
                 {locale === 'mr' ? 'मदत किंवा चौकशीसाठी संपर्क करा' : 'Get in Touch With NyaySetu'}
               </h2>
               <p className="text-xs sm:text-sm text-[#475569]">
@@ -2148,7 +2180,7 @@ export const LandingPage = () => {
             </div>
 
             {/* Right Interactive Inquiry Form */}
-            <div className="lg:col-span-7 p-6 sm:p-8 lg:p-9 rounded-3xl bg-white border border-[#E2D9C8] shadow-[0_14px_38px_-12px_rgba(10,25,47,0.1)]">
+            <div className="lg:col-span-7 p-5 sm:p-8 lg:p-9 rounded-2xl sm:rounded-3xl bg-white border border-[#E2D9C8] shadow-[0_14px_38px_-12px_rgba(10,25,47,0.1)]">
               <form noValidate onSubmit={handleContactSubmit} className="space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div className="space-y-1.5">
@@ -2349,10 +2381,10 @@ export const LandingPage = () => {
       {/* ===================================================================== */}
       {/* 10.5. PREMIUM PRE-FOOTER CTA SECTION                                  */}
       {/* ===================================================================== */}
-      <section className="relative py-16 sm:py-20 bg-gradient-to-b from-[#EEF2F8] via-[#0B1C38] to-[#050D1A] overflow-hidden">
+      <section className="relative py-14 sm:py-20 bg-gradient-to-b from-[#EEF2F8] via-[#0B1C38] to-[#050D1A] overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
           <ScrollReveal>
-            <div className="relative rounded-3xl bg-gradient-to-br from-[#0F2547] via-[#0A192F] to-[#071224] border border-[#D4AF37]/45 shadow-[0_30px_80px_-15px_rgba(3,10,24,0.85)] px-6 py-12 sm:px-12 sm:py-16 lg:px-16 overflow-hidden">
+            <div className="relative rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#0F2547] via-[#0A192F] to-[#071224] border border-[#D4AF37]/45 shadow-[0_30px_80px_-15px_rgba(3,10,24,0.85)] px-5 py-10 sm:px-12 sm:py-16 lg:px-16 overflow-hidden">
               {/* Subtle Architectural Dot Pattern & Luminous Ambient Orbs */}
               <div className="absolute inset-0 cta-grid-pattern opacity-40 pointer-events-none" />
               <div className="panel-light-sweep" />
@@ -2511,8 +2543,25 @@ export const LandingPage = () => {
             </div>
 
             {/* COLUMN 2 – PORTALS */}
-            <div className="lg:col-span-2 lg:pl-2 space-y-4">
-              <div className="space-y-2">
+            <div className="lg:col-span-2 lg:pl-2 border-b border-white/10 pb-4 md:border-b-0 md:pb-0 space-y-3 md:space-y-4">
+              <button
+                type="button"
+                onClick={() => setOpenFooterGroup(openFooterGroup === 'portals' ? null : 'portals')}
+                aria-expanded={openFooterGroup === 'portals'}
+                className="w-full flex md:hidden items-center justify-between py-1 text-left"
+              >
+                <span className="font-bold uppercase text-xs tracking-[0.16em] text-[#FBBF24] flex items-center gap-2">
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Portals</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[#FBBF24] transition-transform duration-200 ${
+                    openFooterGroup === 'portals' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <div className="hidden md:block space-y-2">
                 <p className="font-bold uppercase text-xs tracking-[0.16em] text-[#FBBF24] flex items-center gap-2">
                   <Users className="w-3.5 h-3.5" />
                   <span>Portals</span>
@@ -2520,12 +2569,12 @@ export const LandingPage = () => {
                 <div className="w-10 h-[2px] bg-gradient-to-r from-[#D4AF37] to-transparent rounded-full" />
               </div>
 
-              <ul className="space-y-2.5 text-sm">
+              <ul className={`space-y-2 text-sm ${openFooterGroup === 'portals' ? 'block pt-1 animate-fadeIn' : 'hidden md:block'}`}>
                 <li>
                   <button
                     type="button"
                     onClick={() => handlePortalEntry(AppConstants.roleAdvocate, 'login')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Advocate Portal</span>
@@ -2535,7 +2584,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => handlePortalEntry(AppConstants.roleClient, 'login')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Client Portal</span>
@@ -2545,7 +2594,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => handlePortalEntry(AppConstants.roleCitizen, 'login')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Citizen Portal</span>
@@ -2555,7 +2604,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/login')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Sign In</span>
@@ -2565,7 +2614,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/login?mode=register')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Get Started</span>
@@ -2575,8 +2624,25 @@ export const LandingPage = () => {
             </div>
 
             {/* COLUMN 3 – CAPABILITIES */}
-            <div className="lg:col-span-3 space-y-4">
-              <div className="space-y-2">
+            <div className="lg:col-span-3 border-b border-white/10 pb-4 md:border-b-0 md:pb-0 space-y-3 md:space-y-4">
+              <button
+                type="button"
+                onClick={() => setOpenFooterGroup(openFooterGroup === 'capabilities' ? null : 'capabilities')}
+                aria-expanded={openFooterGroup === 'capabilities'}
+                className="w-full flex md:hidden items-center justify-between py-1 text-left"
+              >
+                <span className="font-bold uppercase text-xs tracking-[0.16em] text-[#FBBF24] flex items-center gap-2">
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Capabilities</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[#FBBF24] transition-transform duration-200 ${
+                    openFooterGroup === 'capabilities' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <div className="hidden md:block space-y-2">
                 <p className="font-bold uppercase text-xs tracking-[0.16em] text-[#FBBF24] flex items-center gap-2">
                   <Briefcase className="w-3.5 h-3.5" />
                   <span>Capabilities</span>
@@ -2584,12 +2650,12 @@ export const LandingPage = () => {
                 <div className="w-10 h-[2px] bg-gradient-to-r from-[#D4AF37] to-transparent rounded-full" />
               </div>
 
-              <ul className="space-y-2.5 text-sm">
+              <ul className={`space-y-2 text-sm ${openFooterGroup === 'capabilities' ? 'block pt-1 animate-fadeIn' : 'hidden md:block'}`}>
                 <li>
                   <button
                     type="button"
                     onClick={() => navigate('/cases')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Case Management</span>
@@ -2599,7 +2665,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/messages')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Client Management</span>
@@ -2609,7 +2675,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/consultations')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Consultation &amp; Appointments</span>
@@ -2619,7 +2685,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/documents')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Document Management</span>
@@ -2629,7 +2695,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/cases')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Case Tracking</span>
@@ -2639,7 +2705,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/calendar')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Court Calendar</span>
@@ -2649,7 +2715,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/acts-browser')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Legal Research</span>
@@ -2659,7 +2725,7 @@ export const LandingPage = () => {
                   <button
                     type="button"
                     onClick={() => navigate('/payments')}
-                    className="footer-link-animated text-slate-300 py-1 gap-2 group"
+                    className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group"
                   >
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Fees &amp; Payments</span>
@@ -2669,8 +2735,25 @@ export const LandingPage = () => {
             </div>
 
             {/* COLUMN 4 – EXPLORE */}
-            <div className="lg:col-span-3 space-y-4">
-              <div className="space-y-2">
+            <div className="lg:col-span-3 space-y-3 md:space-y-4">
+              <button
+                type="button"
+                onClick={() => setOpenFooterGroup(openFooterGroup === 'explore' ? null : 'explore')}
+                aria-expanded={openFooterGroup === 'explore'}
+                className="w-full flex md:hidden items-center justify-between py-1 text-left"
+              >
+                <span className="font-bold uppercase text-xs tracking-[0.16em] text-[#FBBF24] flex items-center gap-2">
+                  <Compass className="w-3.5 h-3.5" />
+                  <span>Explore</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[#FBBF24] transition-transform duration-200 ${
+                    openFooterGroup === 'explore' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <div className="hidden md:block space-y-2">
                 <p className="font-bold uppercase text-xs tracking-[0.16em] text-[#FBBF24] flex items-center gap-2">
                   <Compass className="w-3.5 h-3.5" />
                   <span>Explore</span>
@@ -2678,39 +2761,39 @@ export const LandingPage = () => {
                 <div className="w-10 h-[2px] bg-gradient-to-r from-[#D4AF37] to-transparent rounded-full" />
               </div>
 
-              <ul className="space-y-2.5 text-sm">
+              <ul className={`space-y-2 text-sm ${openFooterGroup === 'explore' ? 'block pt-1 animate-fadeIn' : 'hidden md:block'}`}>
                 <li>
-                  <a href="#about" className="footer-link-animated text-slate-300 py-1 gap-2 group">
+                  <a href="#about" className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group">
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>About NyaySetu</span>
                   </a>
                 </li>
                 <li>
-                  <a href="#features" className="footer-link-animated text-slate-300 py-1 gap-2 group">
+                  <a href="#features" className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group">
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Core Features</span>
                   </a>
                 </li>
                 <li>
-                  <a href="#how-it-works" className="footer-link-animated text-slate-300 py-1 gap-2 group">
+                  <a href="#how-it-works" className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group">
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>How It Works</span>
                   </a>
                 </li>
                 <li>
-                  <a href="#plans" className="footer-link-animated text-slate-300 py-1 gap-2 group">
+                  <a href="#plans" className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group">
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Subscription Plans</span>
                   </a>
                 </li>
                 <li>
-                  <a href="#faq" className="footer-link-animated text-slate-300 py-1 gap-2 group">
+                  <a href="#faq" className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group">
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>FAQ</span>
                   </a>
                 </li>
                 <li>
-                  <a href="#contact" className="footer-link-animated text-slate-300 py-1 gap-2 group">
+                  <a href="#contact" className="footer-link-animated text-slate-300 py-1.5 min-h-[38px] gap-2 group">
                     <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]/70 group-hover:text-[#FBBF24] transition-colors shrink-0" />
                     <span>Contact Us</span>
                   </a>
