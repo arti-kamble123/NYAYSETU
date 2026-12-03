@@ -880,11 +880,11 @@ export const LandingPage = () => {
       const code = err?.code || '';
       if (code === 'permission-denied') {
         setContactSubmitError(
-          'Unable to save inquiry due to database permission rules. Please check your details and try again.'
+          'Unable to submit your inquiry right now. Please verify your details and try again.'
         );
       } else if (code === 'unavailable' || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         setContactSubmitError(
-          'You appear to be offline or the server is unreachable. Please check your internet connection and try again.'
+          'You appear to be offline or the service is temporarily unreachable. Please check your internet connection and try again.'
         );
       } else {
         setContactSubmitError('Failed to submit your inquiry. Please try again in a moment.');
@@ -1022,7 +1022,7 @@ export const LandingPage = () => {
     },
     {
       q: 'How are user accounts and personal data managed?',
-      a: 'Account registration and sign-in are handled through Firebase Authentication with role selection (Advocate, Client, or Citizen). Case records, consultation requests, documents, and profile details sync via Firebase Firestore and workspace storage scoped to the signed-in account.',
+      a: 'NyaySetu provides secure account access with role-based dashboards (Advocate, Client, or Citizen). Your case management records, consultation requests, documents, and payment details remain organized inside your protected, personalized workspace.',
     },
   ];
 
@@ -1397,7 +1397,7 @@ export const LandingPage = () => {
               </span>
               <span className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#09172E]/80 border border-white/15 backdrop-blur-sm">
                 <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
-                <span>{locale === 'mr' ? 'Firebase क्लाउड सिंक' : 'Firebase Auth & Cloud Sync'}</span>
+                <span>{locale === 'mr' ? 'सुरक्षित पोर्टल प्रवेश' : 'Secure Portal Access'}</span>
               </span>
             </div>
           </div>
@@ -1460,12 +1460,16 @@ export const LandingPage = () => {
                 <div className="w-10 h-10 mx-auto mb-2.5 sm:mb-3 rounded-xl bg-emerald-600/10 flex items-center justify-center text-emerald-700 border border-emerald-600/25">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
-                <p className="landing-stat-value text-xl sm:text-3xl font-extrabold text-[#0A192F]">Real-Time</p>
+                <p className="landing-stat-value text-xl sm:text-3xl font-extrabold text-[#0A192F]">
+                  {locale === 'mr' ? 'सुरक्षित प्रवेश' : 'Secure Access'}
+                </p>
                 <p className="text-xs sm:text-sm font-bold text-emerald-700 mt-1">
-                  {locale === 'mr' ? 'क्लाउड केस व सल्ला सिंक' : 'Firebase Cloud Sync'}
+                  {locale === 'mr' ? 'भूमिकेनुसार परवानग्या' : 'Role-Based Permissions'}
                 </p>
                 <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
-                  {locale === 'mr' ? 'केस, सुनावणी व विनंती स्थिती अपडेट्स' : 'Case updates, documents & requests'}
+                  {locale === 'mr'
+                    ? 'संरक्षित खाती आणि वैयक्तिक कार्यस्थळे.'
+                    : 'Protected accounts and personalized workspaces.'}
                 </p>
               </div>
             </ScrollReveal>
@@ -2906,10 +2910,10 @@ export const LandingPage = () => {
               {activePolicyModal === 'privacy' ? (
                 <>
                   <p>
-                    NyaySetu uses Firebase Authentication and role-scoped Firestore/workspace storage to manage Advocate, Client, and Citizen portal sessions, consultation requests, case records, and uploaded documents.
+                    NyaySetu provides secure account access with role-based permissions across the Advocate, Client, and Citizen portals to protect your consultation requests, case records, and uploaded documents.
                   </p>
                   <p>
-                    Portal data is structured around your signed-in account role so each user accesses their authorized case tracking, consultation status, and messaging records.
+                    Each portal workspace is scoped to your signed-in role so users only view their authorized case tracking, document management, communication, and payment records.
                   </p>
                 </>
               ) : (
