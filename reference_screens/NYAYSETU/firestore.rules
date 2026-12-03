@@ -1,0 +1,145 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for Role-Based Access Control (RBAC)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated() && getUserData().role == role;
+    }
+
+    function isAdvocate() {
+      return hasRole('ADVOCATE');
+    }
+
+    function isClient() {
+      return hasRole('CLIENT');
+    }
+
+    function isCitizen() {
+      return hasRole('CITIZEN');
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (getUserData().role == 'ADMIN' || request.auth.token.admin == true);
+    }
+
+    // 1. Users collection
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      allow update: if isOwner(userId) || isAdmin();
+      allow delete: if isAdmin() || isOwner(userId);
+    }
+
+    // 2. Cases collection (Strict legal privacy: Only assigned Advocate, Client, or Admin)
+    match /cases/{caseId} {
+      allow read: if isAuthenticated() && (
+        resource.data.advocateId == request.auth.uid ||
+        resource.data.clientId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAdvocate() || isAdmin();
+      allow update: if isAuthenticated() && (
+        resource.data.advocateId == request.auth.uid || isAdmin()
+      );
+      allow delete: if isAdmin();
+
+      // Case Timeline Subcollection
+      match /timeline/{eventId} {
+        allow read: if isAuthenticated() && (
+          get(/databases/$(database)/documents/cases/$(caseId)).data.advocateId == request.auth.uid ||
+          get(/databases/$(database)/documents/cases/$(caseId)).data.clientId == request.auth.uid ||
+          isAdmin()
+        );
+        allow write: if isAdvocate() || isAdmin();
+      }
+    }
+
+    // 3. Encrypted Legal Documents Vault
+    match /documents/{docId} {
+      allow read: if isAuthenticated() && (
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.sharedWithAdvocateId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated();
+      allow update: if isOwner(resource.data.ownerId) || isAdmin();
+      allow delete: if isOwner(resource.data.ownerId) || isAdmin();
+    }
+
+    // 4. Appointments & Consultations
+    match /appointments/{appointmentId} {
+      allow read: if isAuthenticated() && (
+        resource.data.clientId == request.auth.uid ||
+        resource.data.lawyerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (
+        resource.data.clientId == request.auth.uid ||
+        resource.data.lawyerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 5. Advocate-Client Chat Messages
+    match /chat_threads/{threadId} {
+      allow read, write: if isAuthenticated() && (
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
+      );
+
+      match /messages/{messageId} {
+        allow read, create: if isAuthenticated() && (
+          request.auth.uid in get(/databases/$(database)/documents/chat_threads/$(threadId)).data.participants
+        );
+      }
+    }
+
+    // 6. Public Legal Knowledge Database (Read-only for all, Write only for Legal Editors/Admins)
+    match /legal_acts/{actId} {
+      allow read: if true; // Public access for citizens & advocates
+      allow write: if isAdmin();
+
+      match /sections/{sectionId} {
+        allow read: if true;
+        allow write: if isAdmin();
+      }
+    }
+
+    match /constitution/{articleId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /judgments/{judgmentId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /legal_news/{newsId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 7. Audit Logs & System Security
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated(); // Automated append
+      allow update, delete: if false;     // Immutable audit trail
+    }
+  }
+}

@@ -1,0 +1,597 @@
+/* ==========================================================================
+   NYAYSETU LUXURY SPLIT-CARD LOGIN / REGISTER THEME
+   Matches Reference: 2-Column Midnight Navy & Champagne Gold Architecture
+   ========================================================================== */
+
+.nyaysetu-auth-page {
+  min-height: 100vh;
+  background-color: #F8F9FA;
+  background-image: 
+    radial-gradient(at 0% 0%, rgba(212, 175, 55, 0.06) 0px, transparent 50%),
+    radial-gradient(at 100% 100%, rgba(10, 25, 47, 0.04) 0px, transparent 50%);
+  display: flex;
+  flex-direction: column;
+}
+
+.nyaysetu-auth-header {
+  padding: 16px 28px;
+  display: flex;
+  align-items: center;
+  justifyContent: space-between;
+  max-width: 1200px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.nyaysetu-auth-brand-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+}
+
+.nyaysetu-auth-brand-text {
+  font-family: 'Cinzel', serif;
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--primary-navy, #0A192F);
+  letter-spacing: 1.5px;
+}
+
+.nyaysetu-auth-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px 40px;
+}
+
+/* Luxury 2-Column Split Card Container */
+.nyaysetu-split-card {
+  width: 100%;
+  max-width: 960px;
+  background: #FFFFFF;
+  border-radius: 20px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: row;
+  box-shadow: 
+    0 20px 45px rgba(6, 19, 37, 0.16),
+    0 4px 16px rgba(212, 175, 55, 0.12);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  position: relative;
+}
+
+/* ==========================================================================
+   LEFT COLUMN: Midnight Navy & Gold Legal Banner
+   ========================================================================== */
+.nyaysetu-left-banner {
+  flex: 0 0 42%;
+  max-width: 42%;
+  background: linear-gradient(168deg, #051122 0%, #0A1E38 52%, #050E1B 100%);
+  color: #FFFFFF;
+  padding: 40px 32px 32px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  text-align: center;
+  position: relative;
+  overflow: hidden;
+  border-right: 1px solid rgba(212, 175, 55, 0.25);
+}
+
+.nyaysetu-left-banner::before {
+  content: '';
+  position: absolute;
+  top: -60px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 280px;
+  height: 280px;
+  background: radial-gradient(circle, rgba(212, 175, 55, 0.18) 0%, transparent 70%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.nyaysetu-banner-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.nyaysetu-banner-emblem-wrap {
+  margin-bottom: 16px;
+  position: relative;
+}
+
+.nyaysetu-banner-title {
+  font-family: 'Cinzel', serif;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  color: #FFFFFF;
+  margin: 0 0 6px;
+  text-shadow: 0 2px 10px rgba(212, 175, 55, 0.35);
+}
+
+.nyaysetu-banner-subtitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: #D4AF37;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  margin: 0;
+}
+
+.nyaysetu-banner-middle {
+  position: relative;
+  z-index: 2;
+  margin: 28px 0;
+}
+
+.nyaysetu-banner-slogan {
+  font-family: 'Playfair Display', Georgia, serif;
+  font-style: italic;
+  font-size: 18px;
+  line-height: 1.5;
+  color: #F5E8C7;
+  margin: 0;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  position: relative;
+  padding: 0 10px;
+}
+
+.nyaysetu-banner-bottom {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.nyaysetu-banner-scale-svg {
+  width: 100%;
+  max-width: 240px;
+  height: auto;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
+}
+
+/* ==========================================================================
+   RIGHT COLUMN: Clean White Auth Form Card
+   ========================================================================== */
+.nyaysetu-right-card {
+  flex: 1;
+  background: #FFFFFF;
+  padding: 36px 36px 32px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* Top Segmented Mode Toggles (Sign In vs Create Account) */
+.nyaysetu-mode-toggle {
+  display: flex;
+  background-color: #F1F5F9;
+  border-radius: 12px;
+  padding: 4px;
+  margin-bottom: 22px;
+  border: 1px solid #E2E8F0;
+  gap: 4px;
+}
+
+.nyaysetu-mode-btn {
+  flex: 1;
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: none;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: all 0.22s ease;
+  color: #64748B;
+  background: transparent;
+}
+
+.nyaysetu-mode-btn.active {
+  background: #0A192F;
+  color: #FFFFFF;
+  box-shadow: 0 3px 10px rgba(10, 25, 47, 0.2);
+}
+
+.nyaysetu-mode-btn:hover:not(.active) {
+  color: #0A192F;
+  background: rgba(255, 255, 255, 0.6);
+}
+
+/* Divider with centered label */
+.nyaysetu-divider-label {
+  display: flex;
+  align-items: center;
+  margin: 16px 0 14px;
+}
+
+.nyaysetu-divider-line {
+  flex: 1;
+  height: 1px;
+  background: #E2E8F0;
+}
+
+.nyaysetu-divider-text {
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  letter-spacing: 0.5px;
+}
+
+/* Role Selector Grid */
+.nyaysetu-role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.nyaysetu-role-card {
+  padding: 12px 8px;
+  border-radius: 12px;
+  border: 1.5px solid #E2E8F0;
+  background: #FFFFFF;
+  color: #64748B;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 12.5px;
+  transition: all 0.2s ease;
+}
+
+.nyaysetu-role-card:hover {
+  border-color: #CBD5E1;
+  transform: translateY(-1px);
+}
+
+.nyaysetu-role-card.selected-advocate {
+  border-color: #D4AF37;
+  background: #FEF9E7;
+  color: #0A192F;
+  box-shadow: 0 3px 12px rgba(212, 175, 55, 0.22);
+}
+
+.nyaysetu-role-card.selected-client {
+  border-color: #0284C7;
+  background: #F0F9FF;
+  color: #0A192F;
+  box-shadow: 0 3px 12px rgba(2, 132, 199, 0.2);
+}
+
+.nyaysetu-role-card.selected-citizen {
+  border-color: #16A34A;
+  background: #F0FDF4;
+  color: #0A192F;
+  box-shadow: 0 3px 12px rgba(22, 163, 74, 0.2);
+}
+
+/* Form Inputs with Left Icon */
+.nyaysetu-input-group {
+  margin-bottom: 15px;
+  position: relative;
+}
+
+.nyaysetu-input-box {
+  width: 100%;
+  padding: 12px 14px 12px 44px;
+  border-radius: 11px;
+  border: 1.5px solid #E2E8F0;
+  background: #FFFFFF;
+  font-size: 13.5px;
+  color: #0F172A;
+  outline: none;
+  transition: all 0.2s ease;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+.nyaysetu-input-box:focus {
+  border-color: #0A192F;
+  box-shadow: 0 0 0 3px rgba(10, 25, 47, 0.08);
+}
+
+.nyaysetu-input-box.has-suffix {
+  padding-right: 42px;
+}
+
+.nyaysetu-input-icon {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94A3B8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.nyaysetu-input-suffix {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94A3B8;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nyaysetu-input-suffix:hover {
+  color: #475569;
+}
+
+/* Primary Action Button (Warm Gold Gradient) */
+.nyaysetu-primary-gold-btn {
+  width: 100%;
+  padding: 13.5px 20px;
+  margin-top: 8px;
+  border: none;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #ECC440 0%, #D4AF37 50%, #B8860B 100%);
+  color: #0A192F;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 5px 18px rgba(212, 175, 55, 0.38);
+  transition: all 0.2s ease;
+  letter-spacing: 0.2px;
+}
+
+.nyaysetu-primary-gold-btn:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow: 0 7px 22px rgba(212, 175, 55, 0.48);
+  filter: brightness(1.03);
+}
+
+.nyaysetu-primary-gold-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.nyaysetu-primary-gold-btn:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+/* Sub-toggle (Email vs Mobile OTP in Sign In) */
+.nyaysetu-sub-toggle {
+  display: flex;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  padding: 3px;
+  margin-bottom: 16px;
+}
+
+.nyaysetu-sub-toggle-btn {
+  flex: 1;
+  padding: 8px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: #64748B;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.18s;
+}
+
+.nyaysetu-sub-toggle-btn.active {
+  background: #0A192F;
+  color: #F3E5AB;
+}
+
+/* Quick Demo Pills */
+.nyaysetu-demo-pills-box {
+  margin: 14px 0 16px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 11px;
+  padding: 10px 12px;
+}
+
+.nyaysetu-demo-pills-header {
+  font-size: 11px;
+  color: #64748B;
+  font-weight: 700;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.nyaysetu-demo-pills-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.nyaysetu-demo-pill-btn {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  font-size: 11.5px;
+  color: #0A192F;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s;
+}
+
+.nyaysetu-demo-pill-btn:hover {
+  background: #F1F5F9;
+  border-color: #94A3B8;
+}
+
+/* Google Sign-In */
+.nyaysetu-google-btn {
+  width: 100%;
+  padding: 11.5px;
+  border: 1.5px solid #E2E8F0;
+  border-radius: 11px;
+  background: #FFFFFF;
+  color: #1E293B;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  transition: all 0.2s;
+}
+
+.nyaysetu-google-btn:hover {
+  background: #F8FAFC;
+  border-color: #CBD5E1;
+}
+
+/* Bottom Links */
+.nyaysetu-footer-links {
+  margin-top: 18px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+.nyaysetu-guest-link {
+  background: none;
+  border: none;
+  color: #B45309;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.nyaysetu-reset-link {
+  background: none;
+  border: none;
+  color: #94A3B8;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.nyaysetu-reset-link:hover {
+  color: #64748B;
+}
+
+/* Role Extra Fields 2-col grid (collapses on mobile) */
+.nyaysetu-role-extra-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+/* Responsive Media Queries */
+@media (max-width: 840px) {
+  .nyaysetu-split-card {
+    flex-direction: column;
+    max-width: 520px;
+  }
+
+  .nyaysetu-left-banner {
+    flex: none;
+    max-width: 100%;
+    padding: 28px 24px 22px;
+    border-right: none;
+    border-bottom: 1px solid rgba(212, 175, 55, 0.25);
+  }
+
+  .nyaysetu-banner-middle {
+    margin: 14px 0;
+  }
+
+  .nyaysetu-banner-slogan {
+    font-size: 15px;
+  }
+
+  .nyaysetu-banner-bottom {
+    display: none; /* Hide bottom decorative graphic on small screen to save vertical height */
+  }
+
+  .nyaysetu-right-card {
+    padding: 26px 20px 24px;
+  }
+}
+
+@media (max-width: 480px) {
+  .nyaysetu-auth-header {
+    padding: 12px 16px;
+    gap: 10px;
+  }
+  .nyaysetu-auth-brand-text {
+    font-size: 16px;
+    letter-spacing: 1px;
+  }
+  .nyaysetu-auth-main {
+    padding: 12px 10px 30px;
+  }
+  .nyaysetu-split-card {
+    border-radius: 14px;
+  }
+  .nyaysetu-left-banner {
+    padding: 20px 16px 18px;
+  }
+  .nyaysetu-banner-title {
+    font-size: 20px;
+  }
+  .nyaysetu-right-card {
+    padding: 20px 14px 20px;
+  }
+  .nyaysetu-role-grid {
+    gap: 6px;
+  }
+  .nyaysetu-role-card {
+    padding: 10px 4px;
+    font-size: 11.5px;
+  }
+  .nyaysetu-role-extra-grid,
+  .nyaysetu-demo-pills-grid {
+    grid-template-columns: 1fr;
+  }
+  .nyaysetu-role-toggle-tabs {
+    gap: 4px;
+  }
+  .nyaysetu-role-toggle-btn {
+    padding: 8px 6px;
+    font-size: 11.5px;
+  }
+}

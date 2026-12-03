@@ -1,0 +1,70 @@
+/* NYAYSETU Premium Indian Legal Technology Design System Tokens */
+:root {
+  /* Primary - Deep Navy */
+  --primary-navy: #0A192F;
+  --primary-navy-light: #172A45;
+  --primary-navy-dark: #020C1B;
+
+  /* Secondary - Royal Blue */
+  --royal-blue: #1B3B6F;
+  --royal-blue-light: #2E5984;
+  --royal-blue-dark: #102542;
+
+  /* Accent - Champagne Gold & Indian Brass */
+  --champagne-gold: #D4AF37;
+  --champagne-gold-light: #F3E5AB;
+  --champagne-gold-dark: #AA8012;
+  --antique-bronze: #8C7853;
+
+  /* Backgrounds - Warm Ivory & Crisp White */
+  --warm-ivory: #FAF9F6;
+  --surface-white: #FFFFFF;
+  --card-bg: #FFFFFF;
+  --dark-card-bg: #112240;
+  --dark-surface: #0B192E;
+
+  /* Text Colors */
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #94A3B8;
+  --text-white: #F8FAFC;
+
+  /* Status & Accents */
+  --status-success: #15803D; /* Emerald Green */
+  --status-warning: #B45309; /* Amber */
+  --status-error: #B91C1C;   /* Crimson Red */
+  --status-info: #0284C7;    /* Cerulean */
+
+  /* Borders & Dividers */
+  --border-light: #E2E8F0;
+  --border-gold: rgba(212, 175, 55, 0.28);
+  --border-gold-strong: #D4AF37;
+  --divider-color: #EDF2F7;
+
+  /* Shadows */
+  --shadow-sm: 0 1px 3px rgba(10, 25, 47, 0.05);
+  --shadow-md: 0 4px 14px rgba(10, 25, 47, 0.08);
+  --shadow-lg: 0 10px 25px rgba(10, 25, 47, 0.12);
+  --shadow-gold: 0 4px 20px rgba(212, 175, 55, 0.22);
+  --shadow-gold-glow: 0 0 25px rgba(212, 175, 55, 0.35);
+
+  /* Gradients */
+  --navy-gradient: linear-gradient(135deg, #0A192F 0%, #132A4A 50%, #1B3B6F 100%);
+  --gold-gradient: linear-gradient(135deg, #EED078 0%, #D4AF37 50%, #AA8012 100%);
+  --dark-card-gradient: linear-gradient(135deg, #142742 0%, #0D1B2E 100%);
+
+  /* Typography */
+  --font-brand: 'Cinzel', serif;
+  --font-devanagari: 'Noto Sans Devanagari', 'Poppins', sans-serif;
+  --font-sans: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  /* Layout */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-full: 9999px;
+  --transition-fast: 0.15s ease;
+  --transition-normal: 0.25s ease;
+  --transition-slow: 0.35s ease;
+}

@@ -1,0 +1,461 @@
+/* ========================================================= */
+/* eCourts Services - Mobile & Responsive Desktop Web View   */
+/* Exact Match to Reference Screenshots 2 & 3                */
+/* ========================================================= */
+
+.ecourts-view-root {
+  width: 100%;
+  min-height: 100vh;
+  background-color: #FAF8F5;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 1. Header Bar */
+.ecourts-top-header {
+  background-color: #0A192F;
+  padding: 16px 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1.5px solid rgba(212, 175, 55, 0.3);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.ecourts-header-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ecourts-back-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #D4AF37;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.ecourts-back-btn:hover {
+  background-color: rgba(212, 175, 55, 0.15);
+}
+
+.ecourts-page-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: #F3E5AB;
+  margin: 0;
+  letter-spacing: -0.2px;
+}
+
+.ecourts-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ecourts-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: rgba(34, 197, 94, 0.15);
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  border-radius: 9999px;
+  color: #4ADE80;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.ecourts-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #22C55E;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.3);
+}
+
+/* 2. Main Content Body */
+.ecourts-body-container {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 24px 36px 64px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Top Banner Card (Card 1) */
+.ecourts-service-banner-card {
+  background-color: #ECEFF3;
+  border: 1px solid #D8DEE6;
+  border-radius: 16px;
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  box-shadow: 0 1px 4px rgba(10, 25, 47, 0.03);
+}
+
+.ecourts-banner-icon-box {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background-color: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ecourts-banner-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.ecourts-banner-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0A192F;
+  margin: 0;
+  line-height: 1.3;
+}
+
+.ecourts-banner-sub {
+  font-size: 13px;
+  color: #64748B;
+  font-weight: 500;
+  margin-top: 2px;
+}
+
+/* Search Card (Card 2) */
+.ecourts-search-card {
+  background-color: #FFFFFF;
+  border: 1.5px solid #F1E9DB;
+  border-radius: 20px;
+  padding: 22px 20px;
+  box-shadow: 0 2px 10px rgba(10, 25, 47, 0.03);
+  display: flex;
+  flex-direction: column;
+}
+
+.ecourts-input-label {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0A192F;
+  margin-bottom: 10px;
+  letter-spacing: -0.1px;
+}
+
+.ecourts-search-input-group {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+  width: 100%;
+}
+
+@media (max-width: 600px) {
+  .ecourts-search-input-group {
+    flex-direction: column;
+  }
+}
+
+.ecourts-cnr-input {
+  flex: 1;
+  background-color: #FFFFFF;
+  border: 1.5px solid #CBD5E1;
+  border-radius: 12px;
+  padding: 12px 16px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #0A192F;
+  font-family: monospace, inherit;
+  letter-spacing: 0.5px;
+  outline: none;
+  transition: all 0.2s ease;
+}
+
+.ecourts-cnr-input:focus {
+  border-color: #0A192F;
+  box-shadow: 0 0 0 3px rgba(10, 25, 47, 0.1);
+}
+
+.ecourts-search-btn {
+  background-color: #0A192F;
+  color: #FFFFFF;
+  font-size: 14.5px;
+  font-weight: 700;
+  padding: 12px 24px;
+  border-radius: 12px;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.ecourts-search-btn:hover {
+  background-color: #172A46;
+  transform: translateY(-1px);
+}
+
+.ecourts-search-btn:active {
+  transform: translateY(0);
+}
+
+.ecourts-cnr-caption {
+  font-size: 13px;
+  font-weight: 600;
+  color: #B45309;
+  margin-top: 10px;
+  margin-bottom: 16px;
+  letter-spacing: -0.1px;
+}
+
+/* Verify on Official Portal Button */
+.ecourts-verify-gov-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding: 14px 18px;
+  background-color: #FFFFFF;
+  border: 1.5px solid #D4AF37;
+  border-radius: 14px;
+  color: #0A192F;
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: all 0.2s ease;
+}
+
+.ecourts-verify-gov-btn:hover {
+  background-color: #FEF9E7;
+  border-color: #B89628;
+  box-shadow: 0 2px 8px rgba(212, 175, 55, 0.2);
+}
+
+/* 3. Case Details Result Card (The 3rd Form - Image 3) */
+.ecourts-result-card {
+  background-color: #FFFFFF;
+  border: 1.5px solid #F1E9DB;
+  border-radius: 20px;
+  padding: 24px 22px;
+  box-shadow: 0 4px 18px rgba(10, 25, 47, 0.05);
+  display: flex;
+  flex-direction: column;
+  animation: ecourtsFadeIn 0.3s ease-in-out;
+}
+
+@keyframes ecourtsFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Badges Row */
+.ecourts-badges-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.ecourts-status-badge {
+  background-color: #E0F2FE;
+  color: #0369A1;
+  border: 1px solid #BAE6FD;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 14px;
+  border-radius: 9999px;
+  letter-spacing: -0.1px;
+}
+
+.ecourts-verified-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background-color: #FEF3C7;
+  color: #92400E;
+  border: 1px solid #FDE68A;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 14px;
+  border-radius: 9999px;
+}
+
+/* Case Title & Court */
+.ecourts-case-number {
+  font-size: 24px;
+  font-weight: 800;
+  color: #0A192F;
+  margin: 0;
+  letter-spacing: -0.3px;
+}
+
+.ecourts-cnr-subtitle {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #B45309;
+  margin-top: 3px;
+  margin-bottom: 6px;
+}
+
+.ecourts-court-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #475569;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.ecourts-card-divider {
+  height: 1px;
+  background-color: #F1F5F9;
+  margin: 18px 0 16px;
+}
+
+/* Key-Value Details Rows (Exact layout to Screenshot 3) */
+.ecourts-details-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (min-width: 1024px) {
+  .ecourts-details-list {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    column-gap: 40px;
+    row-gap: 14px;
+  }
+}
+
+.ecourts-detail-row {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  align-items: baseline;
+  gap: 16px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #F8FAFC;
+}
+
+.ecourts-detail-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+@media (max-width: 600px) {
+  .ecourts-detail-row {
+    grid-template-columns: 120px 1fr;
+    gap: 10px;
+  }
+}
+
+@media (max-width: 420px) {
+  .ecourts-detail-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
+
+.ecourts-detail-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: #8A99AD;
+  line-height: 1.4;
+}
+
+.ecourts-detail-value {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0A192F;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.ecourts-detail-value.next-hearing-date {
+  color: #DC2626 !important;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+/* Card Actions (Bottom options) */
+.ecourts-result-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid #F1F5F9;
+  flex-wrap: wrap;
+}
+
+.ecourts-action-pill-btn {
+  flex: 1;
+  min-width: 140px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.15s ease;
+}
+
+.ecourts-action-pill-btn.primary {
+  background-color: #0A192F;
+  color: #FFFFFF;
+  border: none;
+}
+
+.ecourts-action-pill-btn.secondary {
+  background-color: #F8FAFC;
+  color: #0A192F;
+  border: 1px solid #CBD5E1;
+}
+
+.ecourts-action-pill-btn:hover {
+  opacity: 0.92;
+  transform: translateY(-1px);
+}
+
+@media (max-width: 768px) {
+  .ecourts-top-header {
+    padding: 12px 16px;
+  }
+  .ecourts-body-container {
+    padding: 16px 14px 40px;
+    gap: 14px;
+  }
+}

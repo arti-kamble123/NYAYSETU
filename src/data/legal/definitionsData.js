@@ -1,0 +1,67 @@
+export const definitionsData = [
+  {
+    "id": "def-cognizable",
+    "termEn": "Cognizable Offence",
+    "termHi": "संज्ञेय अपराध",
+    "termMr": "दखलपात्र गुन्हा",
+    "actName": "Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "sectionNumber": "Section 2(1)(g) BNSS",
+    "officialDefinitionEn": "\"Cognizable offence\" means an offence for which, and \"cognizable case\" means a case in which, a police officer may, in accordance with the First Schedule or under any other law for the time being in force, arrest without warrant.",
+    "officialDefinitionHi": "\"संज्ञेय अपराध\" से ऐसा अपराध अभिप्रेत है जिसके लिए, और \"संज्ञेय मामला\" से ऐसा मामला अभिप्रेत है जिसमें, कोई पुलिस अधिकारी प्रथम अनुसूची के अनुसार या किसी अन्य विधि के अधीन बिना वारंट के गिरफ्तार कर सकता है।",
+    "officialDefinitionMr": "\"दखलपात्र गुन्हा\" म्हणजे असा गुन्हा ज्यामध्ये पोलीस अधिकारी न्यायालयाच्या वॉरंटशिवाय गुन्हेगाराला थेट अटक करू शकतात आणि तपास सुरू करू शकतात.",
+    "simpleExplanationEn": "A serious crime (like murder, rape, theft, or kidnapping) where police can initiate immediate investigation and arrest the accused without a magistrate warrant.",
+    "simpleExplanationHi": "गंभीर अपराध (जैसे हत्या, लूट, बलात्कार) जहां पुलिस मजिस्ट्रेट की अनुमति के बिना तुरंत केस दर्ज कर आरोपी को गिरफ्तार कर सकती है।",
+    "simpleExplanationMr": "गंभीर स्वरूपाचा गुन्हा ज्यामध्ये पोलीस न्यायालयाच्या परवानगीची वाट न पाहता तत्काळ गुन्हा नोंदवून आरोपीस अटक करू शकतात.",
+    "source": "India Code Statutory Definitions (BNSS 2023)",
+    "lastVerifiedDate": "01/11/2026"
+  },
+  {
+    "id": "def-bailable",
+    "termEn": "Bailable Offence",
+    "termHi": "जमानती अपराध",
+    "termMr": "जामीनपात्र गुन्हा",
+    "actName": "Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "sectionNumber": "Section 2(1)(a) BNSS",
+    "officialDefinitionEn": "\"Bailable offence\" means an offence which is shown as bailable in the First Schedule, or which is made bailable by any other law for the time being in force; and \"non-bailable offence\" means any other offence.",
+    "officialDefinitionHi": "\"जमानती अपराध\" से ऐसा अपराध अभिप्रेत है जो प्रथम अनुसूची में जमानती के रूप में दिखाया गया है; और \"गैर-जमानती अपराध\" से कोई अन्य अपराध अभिप्रेत है।",
+    "officialDefinitionMr": "\"जामीनपात्र गुन्हा\" म्हणजे असा गुन्हा ज्यामध्ये जामीन मिळणे हा आरोपीचा कायदेशीर हक्क असतो आणि पोलीस ठाण्यातच जामीन मंजूर केला जाऊ शकतो.",
+    "simpleExplanationEn": "An offence where the accused is entitled to release on bail as a matter of legal right upon furnishing surety.",
+    "simpleExplanationHi": "ऐसा अपराध जिसमें आरोपी को जमानत पर रिहा होना उसका कानूनी अधिकार है।",
+    "simpleExplanationMr": "ज्या गुन्ह्यात जामीन मागणे हा नागरिकाचा कायदेशीर हक्क असतो आणि जामीन नाकारला जाऊ शकत नाही.",
+    "source": "BNSS 2023 Statutory First Schedule",
+    "lastVerifiedDate": "01/11/2026"
+  },
+  {
+    "id": "def-zero-fir",
+    "termEn": "Zero FIR",
+    "termHi": "जीरो एफआईआर",
+    "termMr": "झिरो एफआयआर",
+    "actName": "Bharatiya Nagarik Suraksha Sanhita, 2023",
+    "sectionNumber": "Section 173(1) Proviso BNSS",
+    "officialDefinitionEn": "Information relating to a cognizable offence registered at any police station irrespective of the territorial jurisdiction where the crime was committed, assigned number \"0\" and immediately transferred to the jurisdictional police station.",
+    "officialDefinitionHi": "संज्ञेय अपराध की सूचना जो अपराध स्थल के क्षेत्राधिकार की परवाह किए बिना किसी भी थाने में दर्ज की जाती है और बाद में संबंधित थाने को हस्तांतरित कर दी जाती है।",
+    "officialDefinitionMr": "गुन्हा कोणत्याही भागात घडला असला तरी नजीकच्या कोणत्याही पोलीस ठाण्यात तत्काळ नोंदवून घेता येणारा एफआयआर, ज्याला शून्य (०) क्रमांक देऊन संबंधित पोलीस ठाण्याकडे वर्ग केले जाते.",
+    "simpleExplanationEn": "Enables citizens to lodge an urgent criminal complaint at any police station in India without police claiming \"this does not fall under our jurisdiction\".",
+    "simpleExplanationHi": "नागरिकों को देश के किसी भी थाने में तुरंत एफआईआर दर्ज कराने की सुविधा देता है, बिना इस बहाने के कि घटना उनके इलाके में नहीं हुई।",
+    "simpleExplanationMr": "कार्यक्षेत्राचे कारण न सांगता नागरिकांना कोणत्याही पोलीस ठाण्यात तत्काळ एफआयआर नोंदवण्याचा कायदेशीर हक्क देणारे माध्यम.",
+    "source": "MHA Gazette Notification & Section 173 BNSS",
+    "lastVerifiedDate": "01/11/2026"
+  },
+  {
+    "id": "def-community-service",
+    "termEn": "Community Service",
+    "termHi": "सामुदायिक सेवा",
+    "termMr": "सामुदायिक सेवा (समाजसेवा)",
+    "actName": "Bharatiya Nyaya Sanhita, 2023",
+    "sectionNumber": "Section 4(f) BNS",
+    "officialDefinitionEn": "Work which the Court may order a convict to perform in a community without remuneration, as a reformative penal measure for petty offences.",
+    "officialDefinitionHi": "अदालत द्वारा किसी छोटे अपराध के दोषी को बिना पारिश्रमिक के समाज के कल्याण हेतु कार्य करने का सुधारात्मक दंड आदेश।",
+    "officialDefinitionMr": "किरकोळ गुन्ह्यांसाठी न्यायालयाने आरोपीस सुधारात्मक उपाय म्हणून समाजासाठी विनामोबदला सेवा करण्याचे दिलेले शिक्षेचे आदेश.",
+    "simpleExplanationEn": "A progressive penal reform under BNS where minor offenders perform unpaid public work (cleaning, planting trees, community library assistance) instead of going to jail.",
+    "simpleExplanationHi": "छोटे अपराधों में जेल भेजने के बजाय पार्कों की सफाई, पौधारोपण या समाज सेवा कराने की आधुनिक सुधारात्मक सजा।",
+    "simpleExplanationMr": "तुरुंगात डांबण्याऐवजी वृक्षारोपण, स्वच्छता किंवा समाजोपयोगी कामे करण्याची शिक्षा.",
+    "source": "BNS 2023 Penal Reforms",
+    "lastVerifiedDate": "01/11/2026"
+  }
+];
+export default definitionsData;

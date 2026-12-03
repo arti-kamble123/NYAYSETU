@@ -1,0 +1,30 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Vault Private Documents: Only owner can upload/download
+    match /vault/{userId}/{documentId} {
+      allow read, write: if isOwner(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    // Case Documents: Shared within Case context
+    match /cases/{caseId}/{fileName} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Public Assets (e.g. advocate profile photo thumbnail, gazette PDF cache)
+    match /public/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+  }
+}

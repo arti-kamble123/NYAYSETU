@@ -1,0 +1,710 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: /users/{userId}
+    // Document ID: Firebase Auth UID
+    // Fields:
+    //   - id: string (required) - Firebase Auth UID
+    //   - role: string (required) - 'ADVOCATE' | 'CLIENT' | 'CITIZEN' | 'ADMIN'
+    //   - name: string (optional) - Full name
+    //   - email: string (optional) - User email address
+    //   - mobile: string (optional) - Contact phone number
+    //
+    // Collection: /cases/{caseId}
+    // Fields:
+    //   - advocateId: string - Assigned advocate UID
+    //   - advocateUid: string (optional) - Assigned advocate UID
+    //   - advocateEmail: string (optional) - Assigned advocate email address
+    //   - clientId: string - Assigned client UID
+    //   - clientUid: string (optional) - Assigned client UID
+    //   - clientEmail: string (optional) - Assigned client email address
+    //   - caseNumber: string - Unique case / CNR number
+    //   - status: string - Court matter status
+    //   - confidentialNotes: string (optional, confidential advocate notes)
+    //   - notes: string (optional, confidential advocate notes)
+    //   Subcollection: /timeline/{eventId} - Case status events
+    //
+    // Collection: /documents/{docId}
+    // Fields:
+    //   - ownerId: string - Vault document owner UID
+    //   - sharedWithAdvocateId: string - Assigned advocate UID with access
+    //   - advocateUid: string - Assigned advocate UID
+    //   - clientUid: string - Linked client UID
+    //   - clientEmail: string - Linked client email
+    //   - title: string - Document title
+    //   - category: string - Document categorization
+    //
+    // Collection: /notices/{noticeId}
+    // Document ID: Notice unique identifier (e.g. 'not-1', 'LN-2026-123')
+    // Fields:
+    //   - id: string (optional, immutable, max 100) - Notice unique ID
+    //   - noticeId: string (optional, immutable, max 100) - Notice reference identifier
+    //   - advocateUid: string (required on create, immutable, max 100) - Assigned advocate's auth UID
+    //   - advocateEmail: string (optional, max 120) - Assigned advocate's email
+    //   - advocateName: string (optional, max 120) - Full name of the drafting advocate
+    //   - advocateBarEnrolment: string (optional, max 100) - Bar Council enrolment number
+    //   - clientUid: string (optional, max 100) - Linked client's auth UID
+    //   - clientEmail: string (optional, max 120) - Linked client's email
+    //   - clientName: string (optional, max 120) - Full name of the client/claimant
+    //   - clientPhone: string (optional, max 30) - Contact phone number of client
+    //   - clientAddress: string (optional, max 500) - Postal address of client
+    //   - caseId: string (optional, max 100) - Linked court case record ID or 'general'
+    //   - caseNumber: string (optional, max 100) - Linked court case number
+    //   - category: string (optional, max 100) - Notice legal category
+    //   - noticeClassification: string (optional, max 100) - Classification type
+    //   - opponentName: string (optional, max 150) - Counter-party / opponent full name
+    //   - opponentAddress: string (optional, max 500) - Opponent's postal address
+    //   - claimAmount: string (optional, max 100) - Monetary claim amount or demand
+    //   - statutoryCurePeriod: string (optional, max 100) - Statutory cure period (e.g. '15 Days')
+    //   - factualNarrative: string (optional, max 15000) - Factual narrative of the dispute
+    //   - draftContent: string (optional, max 50000) - Full drafted legal notice text
+    //   - refNo: string (optional, max 100) - Reference / dispatch tracking number
+    //   - noticeStatus: string (required, 'draft' | 'reviewed' | 'sent_to_client')
+    //   - createdAt: string or timestamp (optional, immutable) - Creation timestamp
+    //   - updatedAt: string or timestamp (optional) - Last update timestamp
+    //   - sentAt: string or timestamp (optional) - Timestamp when served/sent to client
+    //   - title: string (optional, max 200) - Notice heading or title
+    //   - isLegalNotice: bool (optional) - Flag confirming legal notice artifact
+    //
+    // Collection: /appointments/{appointmentId}
+    // Fields:
+    //   - clientId: string - Citizen / Client UID
+    //   - lawyerId: string - Advocate / Lawyer UID
+    //   - status: string - Appointment status
+    //
+    // Collection: /consultations/{consultationId}
+    // Document ID: Consultation unique string (e.g. 'apt-1', 'apt-1732789123456')
+    // Fields:
+    //   - id: string (optional/immutable) - Consultation unique reference ID
+    //   - citizenUid: string (optional, immutable) - Booking citizen's Firebase Auth UID
+    //   - clientId: string (optional, immutable) - Booking client's Firebase Auth UID
+    //   - clientName: string (optional, max 120) - Client/Citizen full name
+    //   - clientEmail: string (optional, max 120) - Client/Citizen email address
+    //   - clientMobile: string (optional, max 30) - Contact phone number
+    //   - advocateUid: string (optional, immutable) - Assigned advocate UID
+    //   - advocateId: string (optional, immutable) - Assigned advocate ID/UID
+    //   - advocateName: string (optional, max 120) - Advocate full name
+    //   - advocateEmail: string (optional, max 120) - Advocate email address
+    //   - requesterRole: string (optional, max 30) - 'citizen' | 'client'
+    //   - dateTime: string (optional, max 100) - Formatted slot timing
+    //   - dateRaw: string (optional, max 50) - Date string (YYYY-MM-DD)
+    //   - timeRaw: string (optional, max 50) - Time string
+    //   - timeSlot: string (optional, max 50) - Selected time slot
+    //   - mode: string (optional, max 60) - Consultation mode
+    //   - duration: string (optional, max 50) - Session duration
+    //   - fee: string (max 50) or positive number - Consultation fee
+    //   - status: string - 'Pending' | 'Scheduled' | 'Rescheduled' | 'Completed' | 'Cancelled' | 'Rejected' | 'Case Created' | 'Converted to Case'
+    //   - purpose: string (optional, max 3000) - Consultation matter/query summary
+    //   - meetingLink: string (optional, max 500) - Secure 1-on-1 video/audio conference URL
+    //   - documentAttachment: map, string, or null (optional) - Case document metadata
+    //   - rejectionReason: string (optional, max 1000) - Reason for decline
+    //   - advocateNotes: string (optional, max 3000) - Confidential advocate notes
+    //   - caseId: string (optional, max 100) - Linked court case record ID
+    //   - caseNumber: string (optional, max 100) - Linked court case number
+    //   - linkedAt: string or timestamp (optional) - Date/time linked to case
+    //   - createdAt: string or timestamp (optional, immutable) - Request creation timestamp
+    //   - updatedAt: string or timestamp (optional) - Last update timestamp
+    //   - notes: string (optional, max 2000) - General notes
+    //   - paymentStatus: string (optional, max 50) - Consultation payment status
+    //   - consultationType: string (optional, max 50) - Consultation type
+    //
+    // Collection: /chat_threads/{threadId}
+    // Fields:
+    //   - participants: list of UIDs
+    //   Subcollection: /messages/{messageId}
+    //
+    // Collection: /messages/{messageId} (root)
+    //
+    // Collection: /legal_acts/{actId}, /constitution/{articleId}, /judgments/{judgmentId}, /legal_news/{newsId}
+    //
+    // Collection: /audit_logs/{logId}
+    //
+    // Collection: /contactInquiries/{inquiryId}
+    // Document ID: Auto-generated inquiry ID
+    // Fields:
+    //   - name: string (required, 2..120 chars) - Sender full name
+    //   - email: string (required, 5..160 chars, valid email format) - Sender email address
+    //   - portalInterest: string (required, 'Advocate' | 'Client' | 'Citizen') - Selected NyaySetu portal
+    //   - subject: string (required, 3..200 chars) - Inquiry subject
+    //   - message: string (required, 10..3000 chars) - Inquiry message body
+    //   - createdAt: timestamp (required, immutable, == request.time) - Server creation timestamp
+    //
+    // ===============================================================
+
+    // Helper functions for Role-Based Access Control (RBAC)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated() && getUserData().role == role;
+    }
+
+    function isAdvocate() {
+      return hasRole('ADVOCATE');
+    }
+
+    function isClient() {
+      return hasRole('CLIENT');
+    }
+
+    function isCitizen() {
+      return hasRole('CITIZEN');
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (getUserData().role == 'ADMIN' || request.auth.token.admin == true);
+    }
+
+    // ===============================================================
+    // Universal Domain Helpers & Validators
+    // ===============================================================
+
+    // Validate optional bounded string fields (protects against DoS / Resource Exhaustion)
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Consultations Domain Helpers & Validators
+    // ===============================================================
+
+    // Check if the user is the assigned Advocate for the consultation
+    function isConsultationAdvocate(data) {
+      return isAuthenticated() && (
+        (('advocateUid' in data) && data.advocateUid != null && request.auth.uid == data.advocateUid) ||
+        (('advocateId' in data) && data.advocateId != null && request.auth.uid == data.advocateId) ||
+        (('advocateEmail' in data) && data.advocateEmail != null && ('email' in request.auth.token) && request.auth.token.email == data.advocateEmail)
+      );
+    }
+
+    // Check if the user is the booking Citizen or Client for the consultation
+    function isConsultationClient(data) {
+      return isAuthenticated() && (
+        (('citizenUid' in data) && data.citizenUid != null && request.auth.uid == data.citizenUid) ||
+        (('clientId' in data) && data.clientId != null && request.auth.uid == data.clientId) ||
+        (('clientEmail' in data) && data.clientEmail != null && ('email' in request.auth.token) && request.auth.token.email == data.clientEmail)
+      );
+    }
+
+    // Comprehensive Domain Validator for /consultations/{consultationId}
+    function isValidConsultation(data) {
+      return (
+        // Strict schema: allow only documented fields
+        data.keys().hasOnly([
+          'id', 'advocateName', 'advocateEmail', 'advocateId', 'advocateUid',
+          'clientName', 'clientEmail', 'clientMobile', 'citizenUid', 'clientId',
+          'requesterRole', 'dateTime', 'dateRaw', 'timeRaw', 'timeSlot', 'mode',
+          'duration', 'fee', 'status', 'purpose', 'meetingLink', 'documentAttachment',
+          'rejectionReason', 'advocateNotes', 'caseId', 'caseNumber', 'linkedAt',
+          'createdAt', 'updatedAt', 'notes', 'paymentStatus', 'consultationType'
+        ]) &&
+        // Status enum constraint
+        (!('status' in data) || data.status == null || data.status in [
+          'Pending', 'Scheduled', 'Rescheduled', 'Completed', 'Cancelled', 'Rejected', 'Case Created', 'Converted to Case'
+        ]) &&
+        // String bounds & type constraints (DoS prevention)
+        isValidOptionalString(data, 'id', 100) &&
+        isValidOptionalString(data, 'advocateName', 120) &&
+        isValidOptionalString(data, 'advocateEmail', 120) &&
+        isValidOptionalString(data, 'advocateId', 100) &&
+        isValidOptionalString(data, 'advocateUid', 100) &&
+        isValidOptionalString(data, 'clientName', 120) &&
+        isValidOptionalString(data, 'clientEmail', 120) &&
+        isValidOptionalString(data, 'clientMobile', 30) &&
+        isValidOptionalString(data, 'citizenUid', 100) &&
+        isValidOptionalString(data, 'clientId', 100) &&
+        isValidOptionalString(data, 'requesterRole', 30) &&
+        isValidOptionalString(data, 'dateTime', 100) &&
+        isValidOptionalString(data, 'dateRaw', 50) &&
+        isValidOptionalString(data, 'timeRaw', 50) &&
+        isValidOptionalString(data, 'timeSlot', 50) &&
+        isValidOptionalString(data, 'mode', 60) &&
+        isValidOptionalString(data, 'duration', 50) &&
+        isValidOptionalString(data, 'purpose', 3000) &&
+        isValidOptionalString(data, 'meetingLink', 500) &&
+        isValidOptionalString(data, 'rejectionReason', 1000) &&
+        isValidOptionalString(data, 'advocateNotes', 3000) &&
+        isValidOptionalString(data, 'caseId', 100) &&
+        isValidOptionalString(data, 'caseNumber', 100) &&
+        isValidOptionalString(data, 'notes', 2000) &&
+        isValidOptionalString(data, 'paymentStatus', 50) &&
+        isValidOptionalString(data, 'consultationType', 50) &&
+        // Fee validation: string or non-negative number
+        (!('fee' in data) || data.fee == null || (data.fee is string && data.fee.size() <= 50) || (data.fee is number && data.fee >= 0)) &&
+        // Document attachment validation: map, string, or null
+        (!('documentAttachment' in data) || data.documentAttachment == null || data.documentAttachment is map || (data.documentAttachment is string && data.documentAttachment.size() <= 1000)) &&
+        // Timestamp fields
+        (!('createdAt' in data) || data.createdAt == null || data.createdAt is string || data.createdAt is timestamp) &&
+        (!('linkedAt' in data) || data.linkedAt == null || data.linkedAt is string || data.linkedAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is string || data.updatedAt is timestamp)
+      );
+    }
+
+    // Schema validation alias for consultations
+    function isValidConsultationSchema(data) {
+      return isValidConsultation(data);
+    }
+
+    // Authority verification for consultation creation
+    function isConsultationCreator() {
+      return isAuthenticated() && (
+        isAdmin() ||
+        (
+          (
+            (('citizenUid' in request.resource.data) && request.resource.data.citizenUid == request.auth.uid) ||
+            (('clientId' in request.resource.data) && request.resource.data.clientId == request.auth.uid)
+          ) &&
+          (!('citizenUid' in request.resource.data) || request.resource.data.citizenUid == null || request.resource.data.citizenUid == request.auth.uid) &&
+          (!('clientId' in request.resource.data) || request.resource.data.clientId == null || request.resource.data.clientId == request.auth.uid)
+        )
+      );
+    }
+
+    // Create rule validator: enforces creator identity, schema validity, and prevents initial privilege escalation
+    function isValidConsultationCreate() {
+      return isConsultationCreator() &&
+        isValidConsultation(request.resource.data) &&
+        (
+          isAdmin() ||
+          (
+            (!('status' in request.resource.data) || request.resource.data.status in ['Pending', 'Scheduled']) &&
+            !('caseId' in request.resource.data) &&
+            !('caseNumber' in request.resource.data) &&
+            !('advocateNotes' in request.resource.data)
+          )
+        );
+    }
+
+    // Verify assigned Advocate updates while enforcing client identity and document immutability
+    function canAdvocateUpdateConsultation() {
+      return isConsultationAdvocate(resource.data) &&
+        (!('citizenUid' in resource.data) || request.resource.data.citizenUid == resource.data.citizenUid) &&
+        (!('clientId' in resource.data) || request.resource.data.clientId == resource.data.clientId) &&
+        (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    // Verify booking Citizen/Client updates (cancelling request or attaching documents) while preventing unauthorized field modifications
+    function canClientUpdateConsultation() {
+      return isConsultationClient(resource.data) &&
+        // Immutability of document ID and creation timestamp
+        (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+        // Immutability of client identity
+        (!('citizenUid' in resource.data) || request.resource.data.citizenUid == resource.data.citizenUid) &&
+        (!('clientId' in resource.data) || request.resource.data.clientId == resource.data.clientId) &&
+        // Advocate reassignment prevention
+        (!('advocateId' in resource.data) || request.resource.data.advocateId == resource.data.advocateId) &&
+        (!('advocateUid' in resource.data) || request.resource.data.advocateUid == resource.data.advocateUid) &&
+        (!('advocateEmail' in resource.data) || request.resource.data.advocateEmail == resource.data.advocateEmail) &&
+        // Fee protection
+        (!('fee' in resource.data) || request.resource.data.fee == resource.data.fee) &&
+        // Client cannot modify or forge advocate notes or case linkage
+        (!('caseId' in request.resource.data) || ('caseId' in resource.data && request.resource.data.caseId == resource.data.caseId)) &&
+        (!('caseNumber' in request.resource.data) || ('caseNumber' in resource.data && request.resource.data.caseNumber == resource.data.caseNumber)) &&
+        (!('linkedAt' in request.resource.data) || ('linkedAt' in resource.data && request.resource.data.linkedAt == resource.data.linkedAt)) &&
+        (!('advocateNotes' in request.resource.data) || ('advocateNotes' in resource.data && request.resource.data.advocateNotes == resource.data.advocateNotes)) &&
+        // Status: Citizen/Client can only mark 'Cancelled' or keep status unchanged
+        (!('status' in request.resource.data) || request.resource.data.status == resource.data.status || request.resource.data.status == 'Cancelled');
+    }
+
+    // Update rule validator: enforces identity-based permissions and domain schema validity (eliminates Update Bypass)
+    function isValidConsultationUpdate() {
+      return isAuthenticated() &&
+        isValidConsultation(request.resource.data) && (
+          isAdmin() ||
+          canAdvocateUpdateConsultation() ||
+          canClientUpdateConsultation()
+        );
+    }
+
+    // ===============================================================
+    // Statutory Legal Notices Domain Helpers & Validators (/notices)
+    // ===============================================================
+
+    // Check if the user is the assigned Advocate for the notice
+    function isNoticeAdvocate(data) {
+      return isAuthenticated() && (
+        (('advocateUid' in data) && data.advocateUid != null && request.auth.uid == data.advocateUid) ||
+        (('advocateEmail' in data) && data.advocateEmail != null && ('email' in request.auth.token) && request.auth.token.email == data.advocateEmail)
+      );
+    }
+
+    // Check if the user is the linked Client for the notice
+    function isNoticeClient(data) {
+      return isAuthenticated() && (
+        (('clientUid' in data) && data.clientUid != null && request.auth.uid == data.clientUid) ||
+        (('clientEmail' in data) && data.clientEmail != null && ('email' in request.auth.token) && request.auth.token.email == data.clientEmail)
+      );
+    }
+
+    // Comprehensive Domain Validator for /notices/{noticeId}
+    function isValidNotice(data) {
+      return (
+        // Strict schema: allow only documented fields
+        data.keys().hasOnly([
+          'id', 'noticeId', 'advocateUid', 'advocateEmail', 'advocateName',
+          'advocateBarEnrolment', 'clientUid', 'clientEmail', 'clientName',
+          'clientPhone', 'clientAddress', 'caseId', 'caseNumber', 'category',
+          'noticeClassification', 'opponentName', 'opponentAddress', 'claimAmount',
+          'statutoryCurePeriod', 'factualNarrative', 'draftContent', 'refNo',
+          'noticeStatus', 'createdAt', 'updatedAt', 'sentAt', 'title', 'isLegalNotice',
+          // Compatibility fields for shared documents bridging
+          'status', 'classification', 'date', 'court', 'sharedBy', 'isSharedWithClient', 'encrypted'
+        ]) &&
+        // Status enum constraints
+        (!('noticeStatus' in data) || data.noticeStatus == null || data.noticeStatus in [
+          'draft', 'reviewed', 'sent_to_client'
+        ]) &&
+        (!('status' in data) || data.status == null || data.status in [
+          'draft', 'reviewed', 'sent_to_client', 'Draft', 'Reviewed', 'Sent to Client'
+        ]) &&
+        // String bounds & type constraints (DoS / Resource Exhaustion prevention)
+        isValidOptionalString(data, 'id', 100) &&
+        isValidOptionalString(data, 'noticeId', 100) &&
+        isValidOptionalString(data, 'advocateUid', 100) &&
+        isValidOptionalString(data, 'advocateEmail', 120) &&
+        isValidOptionalString(data, 'advocateName', 120) &&
+        isValidOptionalString(data, 'advocateBarEnrolment', 100) &&
+        isValidOptionalString(data, 'clientUid', 100) &&
+        isValidOptionalString(data, 'clientEmail', 120) &&
+        isValidOptionalString(data, 'clientName', 120) &&
+        isValidOptionalString(data, 'clientPhone', 30) &&
+        isValidOptionalString(data, 'clientAddress', 500) &&
+        isValidOptionalString(data, 'caseId', 100) &&
+        isValidOptionalString(data, 'caseNumber', 100) &&
+        isValidOptionalString(data, 'category', 100) &&
+        isValidOptionalString(data, 'noticeClassification', 100) &&
+        isValidOptionalString(data, 'classification', 100) &&
+        isValidOptionalString(data, 'opponentName', 150) &&
+        isValidOptionalString(data, 'opponentAddress', 500) &&
+        isValidOptionalString(data, 'claimAmount', 100) &&
+        isValidOptionalString(data, 'statutoryCurePeriod', 100) &&
+        isValidOptionalString(data, 'factualNarrative', 15000) &&
+        isValidOptionalString(data, 'draftContent', 50000) &&
+        isValidOptionalString(data, 'refNo', 100) &&
+        isValidOptionalString(data, 'title', 200) &&
+        isValidOptionalString(data, 'court', 150) &&
+        isValidOptionalString(data, 'date', 50) &&
+        isValidOptionalString(data, 'sharedBy', 50) &&
+        // Boolean type validation
+        (!('isLegalNotice' in data) || data.isLegalNotice == null || data.isLegalNotice is bool) &&
+        (!('isSharedWithClient' in data) || data.isSharedWithClient == null || data.isSharedWithClient is bool) &&
+        (!('encrypted' in data) || data.encrypted == null || data.encrypted is bool) &&
+        // Timestamp fields
+        (!('createdAt' in data) || data.createdAt == null || data.createdAt is string || data.createdAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is string || data.updatedAt is timestamp) &&
+        (!('sentAt' in data) || data.sentAt == null || data.sentAt is string || data.sentAt is timestamp)
+      );
+    }
+
+    // Create rule validator: enforces advocate authority, schema validity, and prevents UID hijacking
+    function isValidNoticeCreate() {
+      return isAuthenticated() &&
+        isValidNotice(request.resource.data) && (
+          isAdmin() ||
+          (
+            (isAdvocate() || isAuthenticated()) &&
+            (('advocateUid' in request.resource.data) && request.resource.data.advocateUid == request.auth.uid)
+          )
+        );
+    }
+
+    // Verify assigned Advocate updates while enforcing advocate identity and immutable fields
+    function canAdvocateUpdateNotice() {
+      return (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) &&
+        (!('advocateUid' in resource.data) || request.resource.data.advocateUid == resource.data.advocateUid) &&
+        (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+        (!('noticeId' in resource.data) || request.resource.data.noticeId == resource.data.noticeId) &&
+        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    // Update rule validator: enforces advocate permissions and schema validity (eliminates Update Bypass)
+    function isValidNoticeUpdate() {
+      return isAuthenticated() &&
+        isValidNotice(request.resource.data) && (
+          isAdmin() ||
+          canAdvocateUpdateNotice()
+        );
+    }
+
+    // Deletion permissions: Assigned Advocate (only before sending to client) or Admin
+    function canDeleteNotice() {
+      return isAuthenticated() && (
+        isAdmin() ||
+        (
+          (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) &&
+          (!('noticeStatus' in resource.data) || resource.data.noticeStatus != 'sent_to_client')
+        )
+      );
+    }
+
+    // ===============================================================
+    // Cases Domain Helpers (/cases)
+    // ===============================================================
+
+    // Check if the user is the assigned Advocate for the court case
+    function isCaseAdvocate(data) {
+      return isAuthenticated() && (
+        (('advocateId' in data) && data.advocateId != null && request.auth.uid == data.advocateId) ||
+        (('advocateUid' in data) && data.advocateUid != null && request.auth.uid == data.advocateUid) ||
+        (('advocateEmail' in data) && data.advocateEmail != null && ('email' in request.auth.token) && request.auth.token.email == data.advocateEmail)
+      );
+    }
+
+    // Check if the user is the assigned Client for the court case
+    function isCaseClient(data) {
+      return isAuthenticated() && (
+        (('clientId' in data) && data.clientId != null && request.auth.uid == data.clientId) ||
+        (('clientUid' in data) && data.clientUid != null && request.auth.uid == data.clientUid) ||
+        (('clientEmail' in data) && data.clientEmail != null && ('email' in request.auth.token) && request.auth.token.email == data.clientEmail)
+      );
+    }
+
+    // Case creation authority
+    function canCreateCase() {
+      return isAdvocate() || isAdmin() || (
+        isAuthenticated() && (
+          (('advocateUid' in request.resource.data) && request.auth.uid == request.resource.data.advocateUid) ||
+          (('advocateId' in request.resource.data) && request.auth.uid == request.resource.data.advocateId)
+        )
+      );
+    }
+
+    // Case update authority and confidentialNotes security
+    function canUpdateCase() {
+      return isAdmin() ||
+        isCaseAdvocate(resource.data) ||
+        (
+          isCaseClient(resource.data) &&
+          // Client cannot modify or tamper with confidential advocate notes
+          (!('confidentialNotes' in request.resource.data) || ('confidentialNotes' in resource.data && request.resource.data.confidentialNotes == resource.data.confidentialNotes)) &&
+          (!('notes' in request.resource.data) || ('notes' in resource.data && request.resource.data.notes == resource.data.notes)) &&
+          // Client cannot reassign advocate or alter case number
+          (!('advocateId' in resource.data) || request.resource.data.advocateId == resource.data.advocateId) &&
+          (!('advocateUid' in resource.data) || request.resource.data.advocateUid == resource.data.advocateUid) &&
+          (!('advocateEmail' in resource.data) || request.resource.data.advocateEmail == resource.data.advocateEmail) &&
+          (!('caseNumber' in resource.data) || request.resource.data.caseNumber == resource.data.caseNumber)
+        );
+    }
+
+    // ===============================================================
+    // Contact Inquiries Domain Validators (/contactInquiries)
+    // ===============================================================
+
+    // Comprehensive Domain Validator for /contactInquiries/{inquiryId}
+    function isValidContactInquiry(data) {
+      return data.keys().hasAll(['name', 'email', 'portalInterest', 'subject', 'message', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'email', 'portalInterest', 'subject', 'message', 'createdAt']) &&
+        data.name is string &&
+        data.name.size() >= 2 &&
+        data.name.size() <= 120 &&
+        data.email is string &&
+        data.email.size() >= 5 &&
+        data.email.size() <= 160 &&
+        data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        data.portalInterest is string &&
+        data.portalInterest in ['Advocate', 'Client', 'Citizen'] &&
+        data.subject is string &&
+        data.subject.size() >= 3 &&
+        data.subject.size() <= 200 &&
+        data.message is string &&
+        data.message.size() >= 10 &&
+        data.message.size() <= 3000 &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Match Rules
+    // ===============================================================
+
+    // 1. Users collection
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      allow update: if isOwner(userId) || isAdmin();
+      allow delete: if isAdmin() || isOwner(userId);
+    }
+
+    // 2. Cases collection (Strict legal privacy: Only assigned Advocate, Client, or Admin)
+    match /cases/{caseId} {
+      allow read: if isAuthenticated() && (
+        isCaseAdvocate(resource.data) ||
+        isCaseClient(resource.data) ||
+        isAdmin()
+      );
+      allow create: if canCreateCase();
+      allow update: if canUpdateCase();
+      allow delete: if isAdmin();
+
+      // Case Timeline Subcollection
+      match /timeline/{eventId} {
+        allow read: if isAuthenticated() && (
+          isCaseAdvocate(get(/databases/$(database)/documents/cases/$(caseId)).data) ||
+          isCaseClient(get(/databases/$(database)/documents/cases/$(caseId)).data) ||
+          isAdmin()
+        );
+        allow write: if isCaseAdvocate(get(/databases/$(database)/documents/cases/$(caseId)).data) || isAdvocate() || isAdmin();
+      }
+    }
+
+    // 3. Encrypted Legal Documents Vault
+    match /documents/{docId} {
+      allow read: if isAuthenticated() && (
+        (('clientUid' in resource.data) && resource.data.clientUid == request.auth.uid) ||
+        (('clientEmail' in resource.data) && resource.data.clientEmail != null && ('email' in request.auth.token) && resource.data.clientEmail == request.auth.token.email) ||
+        (('ownerId' in resource.data) && resource.data.ownerId == request.auth.uid) ||
+        (('sharedWithAdvocateId' in resource.data) && resource.data.sharedWithAdvocateId == request.auth.uid) ||
+        (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated();
+      allow update: if (('ownerId' in resource.data) && isOwner(resource.data.ownerId)) ||
+                       (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) ||
+                       isAdmin();
+      allow delete: if (('ownerId' in resource.data) && isOwner(resource.data.ownerId)) ||
+                       (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) ||
+                       isAdmin();
+    }
+
+    // 3.1. Statutory Legal Notices Collection
+    match /notices/{noticeId} {
+      // READ:
+      // - Assigned Advocate can read their notices (by advocateUid or advocateEmail)
+      // - Assigned Client can read ONLY IF the notice status is 'sent_to_client' (unreviewed drafts are strictly hidden from clients)
+      // - Admin can read all
+      allow read: if isAuthenticated() && (
+        isNoticeAdvocate(resource.data) ||
+        (isNoticeClient(resource.data) && (('noticeStatus' in resource.data) && resource.data.noticeStatus == 'sent_to_client')) ||
+        isAdmin()
+      );
+
+      // CREATE: Authenticated Advocates matching advocateUid or Admin
+      allow create: if isValidNoticeCreate();
+
+      // UPDATE: Assigned Advocate or Admin (with schema validation & immutable key preservation)
+      allow update: if isValidNoticeUpdate();
+
+      // DELETE: Assigned Advocate (only if noticeStatus != 'sent_to_client') or Admin
+      allow delete: if canDeleteNotice();
+    }
+
+    // 4. Appointments & Consultations
+    match /appointments/{appointmentId} {
+      allow read: if isAuthenticated() && (
+        resource.data.clientId == request.auth.uid ||
+        resource.data.lawyerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (
+        resource.data.clientId == request.auth.uid ||
+        resource.data.lawyerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 4.1. Consultations Collection (Privileged Advocate-Citizen 1-on-1 Legal Consultations)
+    match /consultations/{consultationId} {
+      // 1. Read access permitted if user is assigned Advocate, booking Citizen/Client, or Admin
+      allow read: if isAuthenticated() && (
+        isConsultationAdvocate(resource.data) ||
+        isConsultationClient(resource.data) ||
+        isAdmin()
+      );
+
+      // 2. Create access permitted for authenticated Citizens and Clients matching citizenUid or clientId, or Admin
+      allow create: if isValidConsultationCreate();
+
+      // 3. Update access permitted for assigned Advocate (accept, reject, reschedule, links, notes), booking Citizen/Client (cancel, attach docs), or Admin
+      allow update: if isValidConsultationUpdate();
+
+      // 4. Delete access permitted only for Admins
+      allow delete: if isAdmin();
+    }
+
+    // 5. Advocate-Client Chat Messages
+    match /chat_threads/{threadId} {
+      allow read, write: if isAuthenticated() && (
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
+      );
+
+      match /messages/{messageId} {
+        allow read, create: if isAuthenticated() && (
+          request.auth.uid in get(/databases/$(database)/documents/chat_threads/$(threadId)).data.participants
+        );
+      }
+    }
+
+    // Direct Root Level Messages for real-time 2-way Client-Counsel communication
+    match /messages/{messageId} {
+      allow read, write: if true;
+    }
+
+    // Direct Root Level Chat Files and Chunks for real-time file sharing
+    match /chat_files/{fileId} {
+      allow read, write: if true;
+      match /chunks/{chunkId} {
+        allow read, write: if true;
+      }
+    }
+
+    // 6. Public Legal Knowledge Database (Read-only for all, Write only for Legal Editors/Admins)
+    match /legal_acts/{actId} {
+      allow read: if true; // Public access for citizens & advocates
+      allow write: if isAdmin();
+
+      match /sections/{sectionId} {
+        allow read: if true;
+        allow write: if isAdmin();
+      }
+    }
+
+    match /constitution/{articleId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /judgments/{judgmentId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /legal_news/{newsId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 7. Audit Logs & System Security
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated(); // Automated append
+      allow update, delete: if false;     // Immutable audit trail
+    }
+
+    // 8. Public Contact Us Inquiries (Landing Page submission; Admin-only read/delete)
+    match /contactInquiries/{inquiryId} {
+      allow read: if isAdmin();
+      allow create: if isValidContactInquiry(request.resource.data);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+  }
+}

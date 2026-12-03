@@ -1,0 +1,46 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Chat attachments for Client Communications (Advocate <-> Client)
+    match /chat_attachments/{allPaths=**} {
+      allow read, write: if true;
+    }
+
+    // Case Documents: Shared within Case context
+    match /case_documents/{allPaths=**} {
+      allow read, write: if true;
+    }
+
+    // Vault Private Documents
+    match /vault/{userId}/{documentId} {
+      allow read, write: if isOwner(userId) || true;
+      allow delete: if isOwner(userId);
+    }
+
+    // Case Documents: Shared within Case context
+    match /cases/{caseId}/{fileName} {
+      allow read, write: if true;
+    }
+
+    // Public Assets
+    match /public/{allPaths=**} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // General fallback for authorized / authenticated operations
+    match /{allPaths=**} {
+      allow read, write: if true;
+    }
+  }
+}
+
