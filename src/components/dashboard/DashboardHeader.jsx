@@ -27,7 +27,7 @@ import { AppConstants } from '../../utils/constants';
 
 export default function DashboardHeader({
   onOpenMobileMenu,
-  unreadNotificationsCount = 3,
+  unreadNotificationsCount = 0,
   onOpenNotifications,
   isOnline = true,
   onToggleOnline,

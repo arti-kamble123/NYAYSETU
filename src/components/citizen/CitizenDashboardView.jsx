@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import '../../styles/CitizenDashboard.css';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../localization/LanguageContext';
-import nyaySetuDataService, { DATA_CHANGE_EVENT } from '../../services/nyaySetuDataService';
+import nyaySetuDataService, { DATA_CHANGE_EVENT, deduplicateMessages, buildCanonicalConversationId } from '../../services/nyaySetuDataService';
 import ProfileRedesignedView from '../profile/ProfileRedesignedView';
 import {
   sanitizeMobileInput,
@@ -139,6 +139,142 @@ export default function CitizenDashboardView({
   const advocateSelectRef = useRef(null);
   const [showAdvocateProfileModal, setShowAdvocateProfileModal] = useState(null);
 
+  // Direct Citizen -> Advocate Messaging Modal State (real-time Firestore sync)
+  const [chatAdvocatePartner, setChatAdvocatePartner] = useState(null);
+  const [citizenChatMessages, setCitizenChatMessages] = useState([]);
+  const [citizenChatInput, setCitizenChatInput] = useState('');
+  const [isSendingCitizenMsg, setIsSendingCitizenMsg] = useState(false);
+  const citizenChatScrollRef = useRef(null);
+
+  const citizenUid = activeUser?.uid || activeUser?.id || (isDefaultDemoCitizen ? 'usr_cit_1' : '');
+
+  const openCitizenAdvocateChat = (partnerInput) => {
+    if (!partnerInput) return;
+    const rawEmail = (partnerInput.advocateEmail || partnerInput.email || '').toLowerCase().trim();
+    const rawUid = partnerInput.advocateUid || partnerInput.uid || partnerInput.advocateId || partnerInput.id || '';
+    const rawName = partnerInput.advocateName || partnerInput.name || 'Advocate';
+    const advocates = nyaySetuDataService.getAdvocates() || [];
+    const matchedAdv = advocates.find(
+      (a) =>
+        (rawEmail && (a.email || '').toLowerCase().trim() === rawEmail) ||
+        (rawUid && (a.uid === rawUid || a.id === rawUid)) ||
+        (rawName && (a.name || '').toLowerCase().trim() === rawName.toLowerCase().trim())
+    );
+    const advEmail = (matchedAdv?.email || rawEmail).toLowerCase().trim();
+    const advUid = matchedAdv?.uid || matchedAdv?.id || rawUid || advEmail;
+    const advName = matchedAdv?.name || rawName;
+    const caseNum = partnerInput.caseNumber || 'Consultation';
+    const convId =
+      partnerInput.conversationId ||
+      buildCanonicalConversationId(advEmail || advUid, (citizenEmail || citizenUid || 'citizen').toLowerCase().trim());
+
+    setChatAdvocatePartner({
+      advocateName: advName,
+      advocateEmail: advEmail,
+      advocateUid: advUid,
+      caseNumber: caseNum,
+      conversationId: convId,
+    });
+    const existing = nyaySetuDataService.getMessages(citizenEmail, citizenUid, convId, 'citizen', caseNum, advEmail, advUid);
+    setCitizenChatMessages(deduplicateMessages(existing));
+    nyaySetuDataService.markMessagesAsRead(convId, citizenEmail, citizenUid);
+  };
+
+  useEffect(() => {
+    // Clear modal state when citizen account changes
+    setChatAdvocatePartner(null);
+    setCitizenChatMessages([]);
+    setCitizenChatInput('');
+  }, [citizenEmail, citizenUid]);
+
+  useEffect(() => {
+    const handleOpenFromBell = (e) => {
+      if (e?.detail) {
+        openCitizenAdvocateChat(e.detail);
+      }
+    };
+    window.addEventListener('nyaysetu_open_citizen_chat', handleOpenFromBell);
+    return () => window.removeEventListener('nyaysetu_open_citizen_chat', handleOpenFromBell);
+  }, [citizenEmail, citizenUid]);
+
+  useEffect(() => {
+    if (!chatAdvocatePartner) return;
+    const convId = chatAdvocatePartner.conversationId;
+    const advEmail = chatAdvocatePartner.advocateEmail;
+    const advUid = chatAdvocatePartner.advocateUid;
+    const unsubscribe = nyaySetuDataService.subscribeToMessages(
+      {
+        role: 'citizen',
+        conversationId: convId,
+        userEmail: citizenEmail,
+        userUid: citizenUid,
+        peerEmail: advEmail,
+        peerUid: advUid,
+        caseNumber: chatAdvocatePartner.caseNumber,
+      },
+      (updated) => {
+        const deduped = deduplicateMessages(updated);
+        setCitizenChatMessages(deduped);
+        const hasUnread = deduped.some((m) => {
+          const mSender = (m.senderEmail || '').toLowerCase().trim();
+          const isOther =
+            m.senderRole === 'advocate' ||
+            (citizenEmail && mSender && mSender !== citizenEmail.toLowerCase().trim());
+          return isOther && !m.isRead && m.status !== 'read';
+        });
+        if (hasUnread) {
+          nyaySetuDataService.markMessagesAsRead(convId, citizenEmail, citizenUid);
+        }
+      }
+    );
+    nyaySetuDataService.markMessagesAsRead(convId, citizenEmail, citizenUid);
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [chatAdvocatePartner?.conversationId, chatAdvocatePartner?.advocateEmail, chatAdvocatePartner?.advocateUid, citizenEmail, citizenUid]);
+
+  useEffect(() => {
+    if (chatAdvocatePartner && citizenChatScrollRef.current) {
+      citizenChatScrollRef.current.scrollTop = citizenChatScrollRef.current.scrollHeight;
+    }
+  }, [citizenChatMessages, chatAdvocatePartner]);
+
+  const handleSendCitizenAdvocateMessage = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    const text = citizenChatInput.trim();
+    if (!text || !chatAdvocatePartner || isSendingCitizenMsg) return;
+    setIsSendingCitizenMsg(true);
+    setCitizenChatInput('');
+    try {
+      const sent = await nyaySetuDataService.sendMessage({
+        senderRole: 'citizen',
+        senderName: citizenName,
+        senderEmail: citizenEmail,
+        senderUid: citizenUid,
+        receiverRole: 'advocate',
+        receiverName: chatAdvocatePartner.advocateName,
+        receiverEmail: chatAdvocatePartner.advocateEmail,
+        receiverUid: chatAdvocatePartner.advocateUid,
+        advocateName: chatAdvocatePartner.advocateName,
+        advocateEmail: chatAdvocatePartner.advocateEmail,
+        advocateUid: chatAdvocatePartner.advocateUid,
+        clientName: citizenName,
+        clientEmail: citizenEmail,
+        clientUid: citizenUid,
+        caseNumber: chatAdvocatePartner.caseNumber || 'Consultation',
+        conversationId: chatAdvocatePartner.conversationId,
+        text,
+      });
+      setCitizenChatMessages((prev) => deduplicateMessages([...prev, sent]));
+      showToast(`💬 Message sent to ${chatAdvocatePartner.advocateName}`);
+    } catch (err) {
+      setCitizenChatInput(text);
+      showToast(`❌ Failed to send message: ${err?.message || 'Retry'}`);
+    } finally {
+      setIsSendingCitizenMsg(false);
+    }
+  };
+
   // Dynamic Consultation Booking States
   const [bookingDate, setBookingDate] = useState('2026-11-28');
   const [bookingMode, setBookingMode] = useState('Audio Call');
@@ -219,7 +355,10 @@ export default function CitizenDashboardView({
     reloadData();
     const handleSync = () => reloadData();
     window.addEventListener(DATA_CHANGE_EVENT, handleSync);
-    const unsubConsultations = nyaySetuDataService.subscribeToConsultations(() => reloadData());
+    const unsubConsultations = nyaySetuDataService.subscribeToConsultations(
+      () => reloadData(),
+      { role: 'citizen', userUid: activeUser?.uid || activeUser?.id || '', userEmail: citizenEmail }
+    );
 
     // Fetch real registered advocate profiles from Firebase Firestore
     if (nyaySetuDataService.fetchAdvocatesFromFirebase) {
@@ -2444,7 +2583,7 @@ export default function CitizenDashboardView({
                   </div>
                 </div>
 
-                <div className="advocate-footer" style={{ borderTop: '1px solid #E2E8F0', paddingTop: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginTop: 'auto' }}>
+                <div className="advocate-footer" style={{ borderTop: '1px solid #E2E8F0', paddingTop: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: 'auto' }}>
                   <button
                     type="button"
                     className="client-link-btn"
@@ -2453,17 +2592,27 @@ export default function CitizenDashboardView({
                   >
                     View Profile & Record
                   </button>
-                  <button
-                    type="button"
-                    className="citizen-btn-primary"
-                    style={{ padding: '8px 14px', fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600 }}
-                    onClick={() => {
-                      setSelectedAdvocateForBooking(adv.name);
-                      setShowBookModal(true);
-                    }}
-                  >
-                    <Calendar size={15} /> Book 1st Consultation
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="citizen-btn-outline"
+                      style={{ padding: '8px 12px', fontSize: '0.83rem', display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 600 }}
+                      onClick={() => openCitizenAdvocateChat(adv)}
+                    >
+                      <MessageSquare size={14} /> Message
+                    </button>
+                    <button
+                      type="button"
+                      className="citizen-btn-primary"
+                      style={{ padding: '8px 14px', fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600 }}
+                      onClick={() => {
+                        setSelectedAdvocateForBooking(adv.name);
+                        setShowBookModal(true);
+                      }}
+                    >
+                      <Calendar size={15} /> Book 1st Consultation
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -2853,13 +3002,13 @@ export default function CitizenDashboardView({
                       fontWeight: '700',
                       padding: '3px 10px',
                       borderRadius: '20px',
-                      background: apt.status === 'Scheduled' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                      color: apt.status === 'Scheduled' ? '#059669' : '#B45309',
+                      background: apt.status === 'Scheduled' || apt.status === 'Approved' ? 'rgba(16, 185, 129, 0.15)' : apt.status === 'Rejected' || apt.status === 'Cancelled' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                      color: apt.status === 'Scheduled' || apt.status === 'Approved' ? '#059669' : apt.status === 'Rejected' || apt.status === 'Cancelled' ? '#DC2626' : '#B45309',
                       maxWidth: '100%',
                       boxSizing: 'border-box',
                       lineHeight: 1.35,
                     }}>
-                      ● Status: {apt.status === 'Scheduled' ? (currentLocale === 'mr' ? 'पुष्टी आणि मंजूर' : currentLocale === 'hi' ? 'पुष्टि एवं स्वीकृत' : 'Confirmed & Scheduled') : (currentLocale === 'mr' ? 'वकील पुनरावलोकनाधीन' : currentLocale === 'hi' ? 'अधिवक्ता समीक्षाधीन' : 'Pending Advocate Review')}
+                      ● Status: {apt.status === 'Scheduled' || apt.status === 'Approved' ? (currentLocale === 'mr' ? 'पुष्टी आणि मंजूर' : currentLocale === 'hi' ? 'पुष्टि एवं स्वीकृत' : 'Approved & Scheduled') : apt.status === 'Rejected' ? 'Rejected' : apt.status === 'Cancelled' ? 'Cancelled' : apt.status === 'Completed' ? 'Completed' : (currentLocale === 'mr' ? 'वकील पुनरावलोकनाधीन' : currentLocale === 'hi' ? 'अधिवक्ता समीक्षाधीन' : 'Pending Advocate Review')}
                     </span>
                   </div>
 
@@ -2877,10 +3026,26 @@ export default function CitizenDashboardView({
                 </div>
               </div>
 
-              <div className="citizen-apt-actions">
-                {apt.status === 'Scheduled' ? (
+              <div className="citizen-apt-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="citizen-btn-outline"
+                  style={{ padding: '7px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 600 }}
+                  onClick={() => openCitizenAdvocateChat(apt)}
+                >
+                  <MessageSquare size={14} /> Message Counsel
+                </button>
+                {apt.status === 'Scheduled' || apt.status === 'Approved' ? (
                   <span style={{ fontSize: '0.84rem', color: '#059669', background: 'rgba(16, 185, 129, 0.12)', padding: '8px 14px', borderRadius: '8px', fontWeight: '600', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', boxSizing: 'border-box' }}>
                     <CheckCircle2 size={16} color="#059669" /> Consultation Confirmed
+                  </span>
+                ) : apt.status === 'Rejected' || apt.status === 'Cancelled' ? (
+                  <span style={{ fontSize: '0.82rem', color: '#DC2626', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.25)', padding: '8px 12px', borderRadius: '8px', fontWeight: '600', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', boxSizing: 'border-box' }}>
+                    ✕ Request {apt.status}
+                  </span>
+                ) : apt.status === 'Completed' ? (
+                  <span style={{ fontSize: '0.82rem', color: '#1E3A8A', background: '#EFF6FF', border: '1px solid #BFDBFE', padding: '8px 12px', borderRadius: '8px', fontWeight: '600', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', boxSizing: 'border-box' }}>
+                    <CheckCircle2 size={15} color="#2563EB" /> Consultation Completed
                   </span>
                 ) : (
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '0.82rem', color: '#B45309', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.25)', padding: '8px 12px', borderRadius: '8px', fontWeight: '600', boxSizing: 'border-box', textAlign: 'center' }}>
@@ -4056,7 +4221,18 @@ export default function CitizenDashboardView({
                 <div><strong style={{ color: '#0A192F' }}>Jurisdiction / District:</strong> <span style={{ color: '#1E293B' }}>{[showAdvocateProfileModal.district, showAdvocateProfileModal.state].filter(Boolean).join(', ') || 'Not specified'}</span></div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="citizen-btn-outline"
+                  onClick={() => {
+                    const targetAdv = showAdvocateProfileModal;
+                    setShowAdvocateProfileModal(null);
+                    openCitizenAdvocateChat(targetAdv);
+                  }}
+                >
+                  <MessageSquare size={16} /> Message Advocate
+                </button>
                 <button
                   className="citizen-btn-primary"
                   onClick={() => {
@@ -4069,6 +4245,122 @@ export default function CitizenDashboardView({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* CITIZEN <-> ADVOCATE DIRECT MESSAGE MODAL                 */}
+      {/* ========================================================= */}
+      {chatAdvocatePartner && (
+        <div className="client-modal-backdrop" onClick={() => setChatAdvocatePartner(null)}>
+          <div
+            className="client-modal-card"
+            style={{ maxWidth: '540px', width: '94%', padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', maxHeight: '85vh' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="client-modal-header" style={{ background: '#0A192F', color: '#FFFFFF', padding: '16px 20px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <Scale size={20} color="#D4AF37" />
+                <div>
+                  <h3 style={{ margin: 0, color: '#FFFFFF', fontSize: '1.05rem' }}>{chatAdvocatePartner.advocateName}</h3>
+                  <span style={{ fontSize: '0.76rem', color: '#CBD5E1' }}>
+                    Privileged Direct Message • {chatAdvocatePartner.caseNumber || 'Consultation'}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="client-modal-close"
+                style={{ color: '#FFFFFF' }}
+                onClick={() => setChatAdvocatePartner(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div
+              ref={citizenChatScrollRef}
+              style={{
+                flex: 1,
+                minHeight: '260px',
+                maxHeight: '400px',
+                overflowY: 'auto',
+                padding: '16px',
+                background: '#F8FAFC',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              {citizenChatMessages.length === 0 ? (
+                <div style={{ textAlign: 'center', color: '#64748B', padding: '40px 16px', fontSize: '0.88rem' }}>
+                  No messages yet. Send an inquiry or consultation question to {chatAdvocatePartner.advocateName}.
+                </div>
+              ) : (
+                citizenChatMessages.map((msg) => {
+                  const isMine =
+                    msg.senderRole === 'citizen' ||
+                    msg.senderRole === 'client' ||
+                    (citizenEmail && (msg.senderEmail || '').toLowerCase().trim() === citizenEmail.toLowerCase().trim()) ||
+                    (citizenUid && msg.senderUid === citizenUid);
+                  return (
+                    <div
+                      key={msg.id}
+                      style={{
+                        alignSelf: isMine ? 'flex-end' : 'flex-start',
+                        maxWidth: '80%',
+                        background: isMine ? '#0A192F' : '#FFFFFF',
+                        color: isMine ? '#FFFFFF' : '#0A192F',
+                        border: isMine ? 'none' : '1px solid #E2E8F0',
+                        borderRadius: '12px',
+                        padding: '10px 14px',
+                        fontSize: '0.88rem',
+                        boxShadow: '0 1px 3px rgba(10, 25, 47, 0.08)',
+                      }}
+                    >
+                      <div style={{ fontSize: '0.72rem', opacity: 0.78, marginBottom: '4px', fontWeight: 600 }}>
+                        {isMine ? 'You' : chatAdvocatePartner.advocateName}
+                      </div>
+                      <div style={{ lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>{msg.text}</div>
+                      <div style={{ fontSize: '0.7rem', opacity: 0.7, marginTop: '4px', textAlign: 'right' }}>
+                        {msg.timestamp || 'Just now'}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form
+              onSubmit={handleSendCitizenAdvocateMessage}
+              style={{
+                display: 'flex',
+                gap: '8px',
+                padding: '12px 16px',
+                borderTop: '1px solid #E2E8F0',
+                background: '#FFFFFF',
+              }}
+            >
+              <input
+                type="text"
+                className="client-form-input"
+                style={{ flex: 1, margin: 0 }}
+                placeholder={`Write your message to ${chatAdvocatePartner.advocateName}...`}
+                value={citizenChatInput}
+                onChange={(e) => setCitizenChatInput(e.target.value)}
+                disabled={isSendingCitizenMsg}
+              />
+              <button
+                type="submit"
+                className="citizen-btn-primary"
+                style={{ padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                disabled={isSendingCitizenMsg || !citizenChatInput.trim()}
+              >
+                <Send size={15} />
+                <span>{isSendingCitizenMsg ? 'Sending...' : 'Send'}</span>
+              </button>
+            </form>
           </div>
         </div>
       )}

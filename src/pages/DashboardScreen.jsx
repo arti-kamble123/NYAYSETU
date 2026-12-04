@@ -94,7 +94,7 @@ import ClientDashboardView from '../components/client/ClientDashboardView';
 import CitizenDashboardView from '../components/citizen/CitizenDashboardView';
 import AdminDashboardView from '../components/admin/AdminDashboardView';
 import AdvocateLegalAidAssignmentsView from '../components/advocate/AdvocateLegalAidAssignmentsView';
-import nyaySetuDataService, { DATA_CHANGE_EVENT, deduplicateMessages } from '../services/nyaySetuDataService';
+import nyaySetuDataService, { DATA_CHANGE_EVENT, deduplicateMessages, buildCanonicalConversationId } from '../services/nyaySetuDataService';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import {
@@ -411,9 +411,11 @@ const NOTICE_I18N = {
     noNoticesDesc: 'Click "Create New Notice" to generate your first professional statutory legal demand notice.',
     viewDraft: 'View Draft',
     editBtn: 'Edit',
-    sendToClient: 'Send to Client',
-    sentToClientBadge: 'Sent to Client',
-    underReviewBadge: 'Under Review',
+    sendToClient: 'Share with Client',
+    sentToClientBadge: 'Shared',
+    underReviewBadge: 'Not Shared',
+    deliveredBadge: 'Delivered',
+    markDeliveredBtn: 'Mark Delivered',
     modalTitle: 'Statutory Legal Notice Formal Draft',
     editDraftBtn: 'Edit Draft',
     viewPreviewBtn: 'View Preview',
@@ -422,22 +424,24 @@ const NOTICE_I18N = {
     saveDraftBtn: 'Save Notice Draft',
     downloadPdfBtn: 'Download PDF',
     generatingPdf: 'Generating PDF...',
-    sentBanner: 'Notice Verified & Dispatched to Client',
-    underReviewBanner: 'Pre-Service Legal Notice Draft (Under Advocate Review)',
+    sentBanner: 'Sharing Status: Shared with Client',
+    deliveredBanner: 'Delivery Confirmed',
+    underReviewBanner: 'Sharing Status: Not Shared (Private to Advocate)',
     cancelBtn: 'Cancel',
     saveEditsBtn: 'Save Draft Edits',
     recentNoticesTitle: 'Recently Generated Legal Notices',
     openVaultBtn: 'Open Document Vault →',
     viewDraftBtn: 'View Draft',
     openInVaultBtn: 'Open in Vault',
-    savedInVaultBadge: '● Saved in Vault & Shared with Client',
+    savedInVaultBadge: '● Shared with Client',
+    privateVaultBadge: '● Not Shared (Private Draft)',
     refLabel: 'Ref:',
     dateLabel: 'Date:',
     demandLabel: 'Demand:',
     clientLabel: 'Client:',
     advocateMetaLabel: 'Advocate:',
-    reviewAndSend: 'Review & Send to Client',
-    sending: 'Sending...',
+    reviewAndSend: 'Share with Client',
+    sending: 'Sharing...',
   },
 };
 
@@ -617,47 +621,31 @@ export default function DashboardScreen({ initialMenu }) {
     };
   }, [user?.id, user?.uid, user?.email, user?.name, selectedPersona]);
 
-  // Sync real-time notifications across personas (Advocate connects dynamically via UID to Firestore)
+  // Sync real-time notifications across ALL personas strictly scoped by logged-in UID & email
   useEffect(() => {
-    const advocateUid = user?.uid || user?.id || 'usr_adv_1';
-    const activeEmail =
-      selectedPersona === 'admin'
-        ? 'admin@nyaysetu.in'
-        : selectedPersona === 'client'
-        ? user?.role === 'CLIENT' && user?.email
-          ? user.email
-          : 'sunil.patil@vardhaman.in'
-        : selectedPersona === 'citizen'
-        ? user?.role === 'CITIZEN' && user?.email
-          ? user.email
-          : 'aarav.deshmukh@gmail.com'
-        : user?.email || 'rajeshwar.rao@nyaysetu.in';
+    const activeUid = user?.uid || user?.id || '';
+    const activeEmail = (user?.email || '').toLowerCase().trim();
 
-    let unsubscribe = null;
-    if (selectedPersona === 'advocate') {
-      unsubscribe = nyaySetuDataService.subscribeToAdvocateNotifications(
-        advocateUid,
-        activeEmail,
-        (notifs) => {
-          if (Array.isArray(notifs)) {
-            setNotificationsList(notifs);
-          }
-        }
-      );
-    } else {
-      const syncNotifs = () => {
-        const list = nyaySetuDataService.getNotifications(selectedPersona, activeEmail, advocateUid);
-        if (list && list.length > 0) {
-          setNotificationsList(list);
-        }
-      };
-      syncNotifs();
-      window.addEventListener(DATA_CHANGE_EVENT, syncNotifs);
-      unsubscribe = () => window.removeEventListener(DATA_CHANGE_EVENT, syncNotifs);
+    // Clear previous session notifications immediately on account / role switch
+    setNotificationsList([]);
+
+    if (!activeUid && !activeEmail && selectedPersona !== 'admin') {
+      return;
     }
 
+    const unsubscribe = nyaySetuDataService.subscribeToUserNotifications(
+      {
+        userId: activeUid || (selectedPersona === 'admin' ? 'admin_1' : ''),
+        userEmail: activeEmail || (selectedPersona === 'admin' ? 'admin@nyaysetu.in' : ''),
+        role: selectedPersona,
+      },
+      (notifs) => {
+        setNotificationsList(Array.isArray(notifs) ? notifs : []);
+      }
+    );
+
     return () => {
-      if (unsubscribe) unsubscribe();
+      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, [selectedPersona, user?.email, user?.role, user?.id, user?.uid]);
 
@@ -682,12 +670,27 @@ export default function DashboardScreen({ initialMenu }) {
   const advocateModalFileRef = useRef(null);
 
   const isAdvocateRole = user?.role?.toUpperCase() === 'ADVOCATE' || user?.enabledRoles?.includes('ADVOCATE');
-  const advocateEmail = (isAdvocateRole ? (user?.email || 'rajeshwar.rao@nyaysetu.in') : 'rajeshwar.rao@nyaysetu.in').toLowerCase().trim();
-  const advocateUid = isAdvocateRole ? (user?.uid || user?.id || 'usr_adv_1') : 'usr_adv_1';
-  const advocateName = isAdvocateRole ? (user?.name || 'Adv. Rajeshwar Rao') : 'Adv. Rajeshwar Rao';
+  const advocateEmail = (isAdvocateRole ? (user?.email || '') : '').toLowerCase().trim();
+  const advocateUid = isAdvocateRole ? (user?.uid || user?.id || '') : '';
+  const advocateName = isAdvocateRole ? (user?.name || 'Advocate') : '';
+
+  // Reset chat state whenever the logged-in advocate account changes (prevents cross-session leakage)
+  useEffect(() => {
+    setActiveChatPartner(null);
+    setChatMessages([]);
+    setAdvocateReplyText('');
+    setAdvocateAttachedDoc(null);
+    setShowAdvocateChatModal(false);
+    setAdvocateConversations([]);
+  }, [advocateEmail, advocateUid]);
 
   // Load and subscribe to conversations for this advocate (strict role isolation)
   useEffect(() => {
+    if (!isAdvocateRole || (!advocateEmail && !advocateUid)) {
+      setAdvocateConversations([]);
+      return;
+    }
+
     const loadConversations = () => {
       const convs = nyaySetuDataService.getConversationsForAdvocate(advocateEmail, advocateUid);
       setAdvocateConversations(convs);
@@ -703,7 +706,7 @@ export default function DashboardScreen({ initialMenu }) {
           advocateEmail,
           advocateUid,
         });
-        const initialMsgs = nyaySetuDataService.getMessages(first.clientEmail, first.clientUid, first.conversationId, 'advocate', first.caseNumber, advocateEmail);
+        const initialMsgs = nyaySetuDataService.getMessages(first.clientEmail, first.clientUid, first.conversationId, 'advocate', first.caseNumber, advocateEmail, advocateUid);
         setChatMessages(initialMsgs);
       } else if (activeChatPartner) {
         const refreshedMsgs = nyaySetuDataService.getMessages(
@@ -712,7 +715,8 @@ export default function DashboardScreen({ initialMenu }) {
           activeChatPartner.conversationId,
           'advocate',
           activeChatPartner.caseNumber,
-          advocateEmail
+          advocateEmail,
+          advocateUid
         );
         setChatMessages(refreshedMsgs);
       }
@@ -726,7 +730,7 @@ export default function DashboardScreen({ initialMenu }) {
       window.removeEventListener(DATA_CHANGE_EVENT, handleDataSync);
       window.removeEventListener('storage', handleDataSync);
     };
-  }, [advocateEmail, advocateUid, advocateName, activeChatPartner?.conversationId, activeChatPartner?.clientEmail, activeChatPartner?.caseNumber]);
+  }, [isAdvocateRole, advocateEmail, advocateUid, advocateName, activeChatPartner?.conversationId, activeChatPartner?.clientEmail, activeChatPartner?.caseNumber]);
 
   // Auto-scroll chat to bottom
   useEffect(() => {
@@ -737,19 +741,37 @@ export default function DashboardScreen({ initialMenu }) {
 
   // Live Firestore subscription and read receipts when chat modal or messages page is open
   useEffect(() => {
-    if ((!showAdvocateChatModal && selectedMenu !== 'messages') || !activeChatPartner) return;
+    if ((!showAdvocateChatModal && selectedMenu !== 'messages') || !activeChatPartner || !isAdvocateRole) return;
 
     const unsubscribe = nyaySetuDataService.subscribeToMessages(
       {
+        role: 'advocate',
         conversationId: activeChatPartner.conversationId,
         clientEmail: activeChatPartner.clientEmail,
         clientUid: activeChatPartner.clientUid,
         advocateEmail,
         advocateUid,
+        peerEmail: activeChatPartner.clientEmail,
+        peerUid: activeChatPartner.clientUid,
         caseNumber: activeChatPartner.caseNumber,
       },
       (updated) => {
-        setChatMessages(deduplicateMessages(updated));
+        const deduped = deduplicateMessages(updated);
+        setChatMessages(deduped);
+        const hasUnreadFromClient = deduped.some((m) => {
+          const mSender = (m.senderEmail || '').toLowerCase().trim();
+          const isFromOther =
+            (m.senderRole && m.senderRole !== 'advocate') ||
+            (advocateEmail && mSender && mSender !== advocateEmail);
+          return isFromOther && !m.isRead && m.status !== 'read';
+        });
+        if (hasUnreadFromClient) {
+          nyaySetuDataService.markMessagesAsRead(
+            activeChatPartner.conversationId,
+            advocateEmail,
+            advocateUid
+          );
+        }
       }
     );
 
@@ -763,17 +785,15 @@ export default function DashboardScreen({ initialMenu }) {
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, [showAdvocateChatModal, selectedMenu, activeChatPartner?.conversationId, activeChatPartner?.clientEmail, activeChatPartner?.caseNumber, advocateEmail, advocateUid]);
+  }, [isAdvocateRole, showAdvocateChatModal, selectedMenu, activeChatPartner?.conversationId, activeChatPartner?.clientEmail, activeChatPartner?.clientUid, activeChatPartner?.caseNumber, advocateEmail, advocateUid]);
 
   const handleOpenClientChat = (clientName, clientEmail, clientUid, caseNumber) => {
-    const cNumber = caseNumber || 'CS/1402/2023';
-    const cUid = clientUid || 'usr_client_demo';
-    const cEmail = (clientEmail || 'sunil.patil@vardhaman.in').toLowerCase().trim();
-    const cName = clientName || 'Sunil Patil';
+    const cNumber = caseNumber || 'General';
+    const cEmail = (clientEmail || '').toLowerCase().trim();
+    const cUid = clientUid || cEmail || 'client';
+    const cName = clientName || 'Client';
 
-    const aClean = advocateEmail.replace(/[^a-z0-9]/g, '_');
-    const cClean = cEmail.replace(/[^a-z0-9]/g, '_');
-    const conversationId = `conv_${[aClean, cClean].sort().join('_')}`;
+    const conversationId = buildCanonicalConversationId(advocateEmail || advocateUid, cEmail || cUid);
 
     const partner = {
       clientName: cName,
@@ -787,8 +807,9 @@ export default function DashboardScreen({ initialMenu }) {
     };
 
     setActiveChatPartner(partner);
-    const msgs = nyaySetuDataService.getMessages(cEmail, cUid, conversationId, 'advocate', cNumber, advocateEmail);
+    const msgs = nyaySetuDataService.getMessages(cEmail, cUid, conversationId, 'advocate', cNumber, advocateEmail, advocateUid);
     setChatMessages(deduplicateMessages(msgs));
+    nyaySetuDataService.markMessagesAsRead(conversationId, advocateEmail, advocateUid);
     setSelectedMenu('messages');
     showToast(`💬 Opened chat with ${cName}`);
   };
@@ -843,6 +864,8 @@ export default function DashboardScreen({ initialMenu }) {
         advocateName,
         advocateEmail,
         advocateUid,
+        receiverRole: activeChatPartner.partyRole || 'client',
+        partyRole: activeChatPartner.partyRole || 'client',
         receiverName: activeChatPartner.clientName,
         receiverEmail: activeChatPartner.clientEmail,
         receiverUid: activeChatPartner.clientUid,
@@ -892,106 +915,156 @@ export default function DashboardScreen({ initialMenu }) {
   };
 
   const handleNotificationClick = (item) => {
-    // 1. Mark as read immediately (Requirement 7)
+    const currentUid = user?.uid || user?.id || '';
+    const currentEmail = (user?.email || '').toLowerCase().trim();
+
+    // 1. Mark as read immediately
     if (nyaySetuDataService?.markAsRead) {
-      nyaySetuDataService.markAsRead(item.id);
+      nyaySetuDataService.markAsRead(item.id || item.notificationId, currentUid, currentEmail, selectedPersona);
     }
     setNotificationsList((prev) =>
       prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
     );
 
-    // 2. Check if this is a Client Message Notification (Requirement 1)
+    // 2. Message Notification -> Open exact conversation for the logged-in persona
     const isMessageNotif =
+      item.notificationType === 'message' ||
       item.category === 'messages' ||
       item.type === 'message' ||
-      item.conversationId ||
-      (item.title && (item.title.toLowerCase().includes('message') || item.title.toLowerCase().includes('संदेश'))) ||
-      (item.message && item.message.toLowerCase().includes('message'));
+      Boolean(item.relatedConversationId || item.conversationId) ||
+      (item.title && (item.title.toLowerCase().includes('message') || item.title.toLowerCase().includes('संदेश')));
 
-    if (isMessageNotif) {
-      // Mark read, close notifications dropdown, open chat with specific client (Requirement 1 & 7)
+    if (isMessageNotif && item.notificationType !== 'consultation_request') {
       setShowNotificationsModal(false);
 
-      const advocateUid = user?.uid || user?.id || 'usr_adv_1';
-      const advocateEmail = user?.email || 'rajeshwar.rao@nyaysetu.in';
-      const advocateName = user?.name || 'Adv. Rajeshwar Rao';
+      if (selectedPersona === 'client') {
+        setSelectedMenu('client-messages');
+        showToast(`💬 Opening messages with ${item.senderName || 'Counsel'}`);
+        return;
+      }
 
-      const clientEmail = item.clientEmail || item.senderEmail || 'sunil.patil@vardhaman.in';
-      const clientName = item.clientName || item.senderName || (item.title ? item.title.replace(/New Message from\s*/i, '').trim() : 'Sunil Patil');
-      const clientUid = item.clientUid || item.senderUid || item.clientId || 'usr_client_demo';
-      const caseNumber = item.caseNumber || item.caseNo || 'CS/1402/2023';
-      const conversationId = item.conversationId || `conv_${[advocateUid, clientUid].sort().join('_')}`;
+      if (selectedPersona === 'citizen') {
+        window.dispatchEvent(
+          new CustomEvent('nyaysetu_open_citizen_chat', {
+            detail: {
+              advocateName: item.advocateName || item.senderName || 'Advocate',
+              advocateEmail: (item.advocateEmail || item.senderEmail || '').toLowerCase().trim(),
+              advocateUid: item.advocateUid || item.senderUserId || item.senderUid || '',
+              conversationId: item.relatedConversationId || item.conversationId || '',
+              caseNumber: item.caseNumber || item.relatedCaseId || 'Consultation',
+            },
+          })
+        );
+        showToast(`💬 Opening conversation with ${item.advocateName || item.senderName || 'Advocate'}`);
+        return;
+      }
+
+      const activeAdvUid = currentUid || advocateUid;
+      const activeAdvEmail = currentEmail || (advocateEmail || '').toLowerCase().trim();
+      const activeAdvName = user?.name || advocateName || 'Assigned Counsel';
+
+      const partyEmail = (item.clientEmail || item.senderEmail || '').toLowerCase().trim();
+      const partyName = item.clientName || item.senderName || (item.title ? item.title.replace(/New Message from\s*/i, '').trim() : 'Client');
+      const partyUid = item.clientUid || item.senderUserId || item.senderUid || item.clientId || partyEmail || 'client';
+      const partyRole = item.senderRole === 'citizen' ? 'citizen' : 'client';
+      const caseNumber = item.caseNumber || item.caseNo || 'General';
+      const conversationId =
+        item.relatedConversationId ||
+        item.conversationId ||
+        buildCanonicalConversationId(activeAdvEmail || activeAdvUid, partyEmail || partyUid);
 
       const partner = {
-        clientName,
-        clientEmail,
-        clientUid,
+        clientName: partyName,
+        clientEmail: partyEmail,
+        clientUid: partyUid,
+        partyRole,
         caseNumber,
         conversationId,
         notificationId: item.id,
-        advocateName,
-        advocateEmail,
-        advocateUid,
+        advocateName: activeAdvName,
+        advocateEmail: activeAdvEmail,
+        advocateUid: activeAdvUid,
       };
 
       setActiveChatPartner(partner);
 
-      // Display complete previous conversation (Requirement 2)
-      const msgs = nyaySetuDataService.getMessages(clientEmail, clientUid, conversationId);
-      setChatMessages(msgs);
+      const msgs = nyaySetuDataService.getMessages(partyEmail, partyUid, conversationId, 'advocate', caseNumber, activeAdvEmail, activeAdvUid);
+      setChatMessages(deduplicateMessages(msgs));
+      nyaySetuDataService.markMessagesAsRead(conversationId, activeAdvEmail, activeAdvUid);
       setShowAdvocateChatModal(true);
 
-      // DO NOT OPEN DASHBOARD (Requirement 9)
-      showToast(`💬 Opened conversation with ${clientName}`);
+      showToast(`💬 Opened conversation with ${partyName}`);
       return;
     }
 
-    // Only route if explicit and not dashboard or notifications
-    if (item.route && item.route !== '/dashboard' && item.route !== '/notifications') {
-      setShowNotificationsModal(false);
-      if (item.category === 'hearings' || item.route === '/cases') {
-        if (selectedPersona === 'client') {
-          setSelectedMenu('client-cases');
-        } else {
-          setSelectedMenu('cases-my');
-          navigate('/cases');
-        }
-      } else if (item.category === 'consultations' || item.route === '/consultations') {
-        if (selectedPersona === 'client') {
-          setSelectedMenu('client-appointments');
-        } else if (selectedPersona === 'citizen') {
-          setSelectedMenu('citizen-appointments');
-        } else {
-          setSelectedMenu('consultation-appointments');
-          navigate('/consultations');
-        }
-      } else if (item.category === 'ecourts' || item.route === '/ecourts-search') {
-        if (selectedPersona === 'client') {
-          setSelectedMenu('client-documents');
-        } else if (selectedPersona === 'citizen') {
-          setSelectedMenu('citizen-legal-aid');
-        } else {
-          setSelectedMenu('ecourts-services');
-          navigate('/ecourts-search');
-        }
-      } else if (item.route === '/judgments') {
-        if (selectedPersona === 'citizen') {
-          setSelectedMenu('citizen-library');
-        } else {
-          setSelectedMenu('judgments');
-          navigate('/judgments');
-        }
-      } else if (item.route) {
-        navigate(item.route);
+    // 3. Navigate cleanly to relevant section
+    setShowNotificationsModal(false);
+    if (
+      item.route === '/documents' ||
+      item.type === 'document' ||
+      item.category === 'documents' ||
+      item.notificationType === 'document_upload' ||
+      item.notificationType === 'document_status' ||
+      item.notificationType === 'legal_notice'
+    ) {
+      if (selectedPersona === 'client') {
+        setSelectedMenu('client-documents');
+      } else if (selectedPersona === 'admin') {
+        setSelectedMenu('admin-documents');
+      } else if (selectedPersona === 'citizen') {
+        setSelectedMenu('citizen-appointments');
+      } else {
+        setSelectedMenu('documents-panel');
+        navigate('/documents');
       }
+    } else if (item.category === 'hearings' || item.route === '/cases') {
+      if (selectedPersona === 'client') {
+        setSelectedMenu('client-cases');
+      } else if (selectedPersona === 'admin') {
+        setSelectedMenu('admin-cases');
+      } else {
+        setSelectedMenu('cases-my');
+        navigate('/cases');
+      }
+    } else if (item.category === 'consultations' || item.route === '/consultations') {
+      if (selectedPersona === 'client') {
+        setSelectedMenu('client-appointments');
+      } else if (selectedPersona === 'citizen') {
+        setSelectedMenu('citizen-appointments');
+      } else if (selectedPersona === 'admin') {
+        setSelectedMenu('admin-consultations');
+      } else {
+        setSelectedMenu('calendar-appointments');
+        navigate('/consultations');
+      }
+    } else if (item.category === 'ecourts' || item.route === '/ecourts-search') {
+      if (selectedPersona === 'client') {
+        setSelectedMenu('client-documents');
+      } else if (selectedPersona === 'citizen') {
+        setSelectedMenu('citizen-legal-aid');
+      } else {
+        setSelectedMenu('ecourts-services');
+        navigate('/ecourts-search');
+      }
+    } else if (item.route === '/judgments') {
+      if (selectedPersona === 'citizen') {
+        setSelectedMenu('citizen-library');
+      } else {
+        setSelectedMenu('judgments');
+        navigate('/judgments');
+      }
+    } else if (item.route && item.route !== '/dashboard' && item.route !== '/notifications') {
+      navigate(item.route);
     }
     showToast(`🔔 ${item.title}`);
   };
 
   const handleMarkSingleNotificationRead = (notifId, e) => {
     if (e && e.stopPropagation) e.stopPropagation();
+    const activeUid = user?.uid || user?.id || '';
+    const activeEmail = (user?.email || '').toLowerCase().trim();
     if (nyaySetuDataService?.markAsRead) {
-      nyaySetuDataService.markAsRead(notifId);
+      nyaySetuDataService.markAsRead(notifId, activeUid, activeEmail, selectedPersona);
     }
     setNotificationsList((prev) =>
       prev.map((n) => (n.id === notifId ? { ...n, isRead: true } : n))
@@ -1000,19 +1073,21 @@ export default function DashboardScreen({ initialMenu }) {
   };
 
   const handleMarkAllNotificationsRead = () => {
-    const advocateUid = user?.uid || user?.id || 'usr_adv_1';
-    const activeEmail = user?.email || 'rajeshwar.rao@nyaysetu.in';
+    const activeUid = user?.uid || user?.id || (selectedPersona === 'admin' ? 'admin_1' : '');
+    const activeEmail = (user?.email || (selectedPersona === 'admin' ? 'admin@nyaysetu.in' : '')).toLowerCase().trim();
     if (nyaySetuDataService?.markAllAsRead) {
-      nyaySetuDataService.markAllAsRead(advocateUid, activeEmail);
+      nyaySetuDataService.markAllAsRead(activeUid, activeEmail, selectedPersona);
     }
     setNotificationsList((prev) => prev.map((n) => ({ ...n, isRead: true })));
     showToast('✓ All notifications marked as read');
   };
 
   const handleClearAllNotifications = () => {
-    try {
-      localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify([]));
-    } catch (e) {}
+    const activeUid = user?.uid || user?.id || (selectedPersona === 'admin' ? 'admin_1' : '');
+    const activeEmail = (user?.email || (selectedPersona === 'admin' ? 'admin@nyaysetu.in' : '')).toLowerCase().trim();
+    if (nyaySetuDataService?.clearUserNotifications) {
+      nyaySetuDataService.clearUserNotifications(activeUid, activeEmail, selectedPersona);
+    }
     setNotificationsList([]);
     showToast('🗑 Notifications cleared');
   };
@@ -1052,105 +1127,61 @@ export default function DashboardScreen({ initialMenu }) {
   const [newCaseBrief, setNewCaseBrief] = useState('');
   const [newStrategyNotes, setNewStrategyNotes] = useState('');
 
-  // Initial Documents for Encrypted Legal Vault (Exact match to Reference Screenshots 1 & 2)
-  const INITIAL_DOCUMENTS = [
-    {
-      id: 'doc-1',
-      title: 'Commercial Suit Verified Plaint & Affidavit',
-      category: 'Court Documents',
-      size: '2.3 MB',
-      caseNumber: 'CS/1402/2023',
-      type: 'pdf',
-      encrypted: true,
-      date: '18 Nov 2026',
-      court: 'High Court of Judicature at Bombay',
-      checksum: 'e7a4b89f02c61d5e3810f2249ac812f8541c9b2075c3d4a6ef1284a1e99d3e71',
-      description: 'Verified Commercial Summary Suit plaint with supporting verification affidavit and list of relied documents u/o VII Rule 14 CPC.',
-    },
-    {
-      id: 'doc-2',
-      title: 'Statutory 15-Day Demand Notice u/s 138',
-      category: 'Legal Notices',
-      size: '820.3 KB',
-      caseNumber: 'CC/318/2023',
-      type: 'pdf',
-      encrypted: true,
-      date: '15 Nov 2026',
-      court: 'Metropolitan Magistrate Court, Esplanade',
-      checksum: '3b89fa12c98d745e1284a1e99d3e7102c61d5e3810f2249ac812f8541c9b2075',
-      description: 'Statutory demand notice under Section 138 of Negotiable Instruments Act for dishonour of cheque amounting to INR 45,00,000.',
-    },
-    {
-      id: 'doc-3',
-      title: 'Vakalatnama Affirmation Signed Copy',
-      category: 'Case Documents',
-      size: '1.2 MB',
-      caseNumber: 'CRA/892/2024',
-      type: 'image',
-      encrypted: true,
-      date: '12 Nov 2026',
-      court: 'Sessions Court for Greater Bombay',
-      checksum: '9d3e7102c61d5e3810f2249ac812f8541c9b2075c3d4a6ef1284a1e99e7a4b89',
-      description: 'Duly executed and attested Vakalatnama authorizing appearance and advocacy on behalf of Petitioner in revision proceedings.',
-    },
-    {
-      id: 'doc-4',
-      title: 'Aadhaar & PAN Card KYC Verification Docs',
-      category: 'Identity Documents',
-      size: '605.5 KB',
-      caseNumber: '',
-      type: 'pdf',
-      encrypted: true,
-      date: '10 Nov 2026',
-      court: 'General Client KYC',
-      checksum: 'f2249ac812f8541c9b2075c3d4a6ef1284a1e99d3e7102c61d5e3810e7a4b89f',
-      description: 'Official client verification KYC identity proof documents encrypted with hardware-accelerated AES-256 cipher.',
-    },
-    {
-      id: 'doc-5',
-      title: 'Commercial Lease Deed Agreement',
-      category: 'Agreements',
-      size: '1.8 MB',
-      caseNumber: 'CS/1402/2023',
-      type: 'pdf',
-      encrypted: true,
-      date: '08 Nov 2026',
-      court: 'Sub-Registrar Office, Bandra',
-      checksum: '1284a1e99d3e7102c61d5e3810f2249ac812f8541c9b2075c3d4a6efe7a4b89f',
-      description: 'Registered commercial lease deed agreement for prime corporate office situated at Bandra-Kurla Complex.',
-    },
-  ];
-
-  // Encrypted Legal Vault State
-  const [documentsList, setDocumentsList] = useState(INITIAL_DOCUMENTS);
+  // Encrypted Legal Vault State (Strictly scoped to logged-in user/cases — never preloaded with other users' demo files)
+  const [documentsList, setDocumentsList] = useState([]);
   const [docsSearchQuery, setDocsSearchQuery] = useState('');
   const [docsCategoryFilter, setDocsCategoryFilter] = useState('All Files');
 
-  // Real-time synchronization of shared documents from nyaySetuDataService
+  // Real-time user-scoped synchronization of documents from nyaySetuDataService & Firestore
   useEffect(() => {
-    const syncDocs = () => {
-      const list = nyaySetuDataService.getDocuments('advocate');
-      if (list && list.length > 0) {
-        setDocumentsList(list);
-      }
+    const activeUid = user?.uid || user?.id || '';
+    const activeEmail = (user?.email || '').toLowerCase().trim();
+    const activeName = user?.name || '';
+    const activeRole = selectedPersona || 'advocate';
+
+    if (!activeUid && !activeEmail && activeRole !== 'admin') {
+      setDocumentsList([]);
+      return;
+    }
+
+    const scopeOpts = {
+      role: activeRole,
+      userId: activeUid,
+      userEmail: activeEmail,
+      userName: activeName,
     };
+
+    const syncDocs = () => {
+      const list = nyaySetuDataService.getDocuments(scopeOpts);
+      setDocumentsList(Array.isArray(list) ? list : []);
+    };
+
     syncDocs();
+    const unsubscribeDocs = nyaySetuDataService.subscribeToDocuments(scopeOpts, (scopedDocs) => {
+      setDocumentsList(Array.isArray(scopedDocs) ? scopedDocs : []);
+    });
+
     window.addEventListener(DATA_CHANGE_EVENT, syncDocs);
-    return () => window.removeEventListener(DATA_CHANGE_EVENT, syncDocs);
-  }, []);
+    window.addEventListener('storage', syncDocs);
+    return () => {
+      if (typeof unsubscribeDocs === 'function') unsubscribeDocs();
+      window.removeEventListener(DATA_CHANGE_EVENT, syncDocs);
+      window.removeEventListener('storage', syncDocs);
+    };
+  }, [user?.uid, user?.id, user?.email, user?.name, selectedPersona, casesList.length]);
   const [showUploadDocModal, setShowUploadDocModal] = useState(false);
   const [selectedDocForPreview, setSelectedDocForPreview] = useState(null);
   const [activeDocMenuId, setActiveDocMenuId] = useState(null);
   const [docToDelete, setDocToDelete] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
 
-  // Upload Form State (Matches Screenshots 2 & 3)
+  // Upload Form State
   const [newDocTitle, setNewDocTitle] = useState('');
   const [newDocCategory, setNewDocCategory] = useState('Case Documents');
   const [isDocCategoryDropdownOpen, setIsDocCategoryDropdownOpen] = useState(false);
   const categoryDropdownRef = useRef(null);
   const docFileInputRef = useRef(null);
-  const [newDocCaseNumber, setNewDocCaseNumber] = useState('CS/1402/2023');
+  const [newDocCaseNumber, setNewDocCaseNumber] = useState('');
   const [newDocType, setNewDocType] = useState('pdf');
   const [newDocFileName, setNewDocFileName] = useState('');
   const [newDocCourt, setNewDocCourt] = useState('High Court of Judicature at Bombay');
@@ -1229,103 +1260,9 @@ export default function DashboardScreen({ initialMenu }) {
   };
 
   // Initial Appointments & Consultations (Exact match to Reference Screenshot 2)
-  const INITIAL_APPOINTMENTS = [
-    {
-      id: 'apt-1',
-      type: 'In-Person Consultation',
-      status: 'Scheduled',
-      advocateName: 'Adv. Rajeshwar Rao',
-      clientName: 'M/s Vardhaman Logistics Pvt Ltd',
-      dateTime: 'Tuesday, 24 Nov 2026 • 01:25 PM',
-      dateRaw: '2026-11-24',
-      timeRaw: '01:25 PM',
-      description: 'Consultation regarding summary suit notice reply and territorial jurisdiction.',
-      fee: 'Fee: ₹2500 (Paid)',
-      amount: '₹2500',
-      caseNo: 'CS/1402/2023',
-      roomId: 'NYAY-ROOM-8902',
-      enrolment: 'MAH/4829/2012',
-      court: 'High Court of Judicature at Bombay',
-    },
-    {
-      id: 'apt-2',
-      type: 'Audio Consultation',
-      status: 'Scheduled',
-      advocateName: 'Adv. Meenakshi Sundaram',
-      clientName: 'Sanjay Deshmukh',
-      dateTime: 'Thursday, 26 Nov 2026 • 11:25 AM',
-      dateRaw: '2026-11-26',
-      timeRaw: '11:25 AM',
-      description: "SLP maintainability before Hon'ble Supreme Court against High Court dismissal.",
-      fee: 'Fee: ₹4000 (Paid)',
-      amount: '₹4000',
-      caseNo: 'SLP/1942/2026',
-      roomId: 'NYAY-ROOM-4129',
-      enrolment: 'D/1298/2008',
-      court: 'Supreme Court of India',
-    },
-    {
-      id: 'apt-3',
-      type: 'In-Person Consultation',
-      status: 'Scheduled',
-      advocateName: 'Adv. M. K. Kothari & Co.',
-      clientName: 'Apex Infra Projects Ltd',
-      dateTime: 'Wednesday, 25 Nov 2026 • 11:30 AM',
-      dateRaw: '2026-11-25',
-      timeRaw: '11:30 AM',
-      description: 'Pre-institution mediation and settlement discussions in Commercial Summary Suit.',
-      fee: 'Fee: ₹3500 (Paid)',
-      amount: '₹3500',
-      caseNo: 'CS/1402/2023',
-      roomId: 'NYAY-ROOM-6531',
-    },
-    {
-      id: 'apt-4',
-      type: 'Audio Consultation',
-      status: 'Scheduled',
-      advocateName: 'Adv. Rajeshwar Rao',
-      clientName: 'Sunita Patil',
-      dateTime: 'Friday, 27 Nov 2026 • 05:00 PM',
-      dateRaw: '2026-11-27',
-      timeRaw: '05:00 PM',
-      description: 'Strategy review for upcoming writ petition rejoinder affidavit.',
-      fee: 'Fee: ₹2500 (Paid)',
-      amount: '₹2500',
-      caseNo: 'WP/5021/2024',
-      roomId: 'NYAY-ROOM-9104',
-    },
-  ];
+  const INITIAL_APPOINTMENTS = [];
 
-  const INITIAL_CONSULTATION_HISTORY = [
-    {
-      id: 'apt-hist-1',
-      type: 'In-Person Consultation',
-      status: 'Completed',
-      advocateName: 'Adv. Rajeshwar Rao',
-      clientName: 'M/s Vardhaman Logistics Pvt Ltd',
-      dateTime: 'Tuesday, 10 Nov 2026 • 04:00 PM',
-      description: 'Section 138 demand notice drafting and evidentiary proof of delivery review.',
-      fee: 'Fee: ₹2500 (Paid)',
-      amount: '₹2500',
-      caseNo: 'CC/318/2023',
-      duration: '42 mins',
-      notes: 'Final demand notice approved. Bank return memo verified.',
-    },
-    {
-      id: 'apt-hist-2',
-      type: 'Audio Consultation',
-      status: 'Completed',
-      advocateName: 'Adv. Meenakshi Sundaram',
-      clientName: 'Kishore G. Shinde',
-      dateTime: 'Thursday, 05 Nov 2026 • 07:15 PM',
-      description: 'Anticipatory bail petition preliminary discussion and affidavit swearing.',
-      fee: 'Fee: ₹3000 (Paid)',
-      amount: '₹3000',
-      caseNo: 'ABA/419/2026',
-      duration: '35 mins',
-      notes: 'Ad interim protection granted by Sessions Court.',
-    },
-  ];
+  const INITIAL_CONSULTATION_HISTORY = [];
 
   // Payments & Transactions (Exact match to Reference Screenshot 2)
   const INITIAL_PAYMENTS_TRANSACTIONS = [
@@ -1482,31 +1419,33 @@ export default function DashboardScreen({ initialMenu }) {
   const [statutoryCurePeriod, setStatutoryCurePeriod] = useState('15 Days');
   const [selectedNoticeClientId, setSelectedNoticeClientId] = useState('');
   const [selectedNoticeCaseId, setSelectedNoticeCaseId] = useState('');
-  const [claimantName, setClaimantName] = useState('Sunil Patil');
-  const [claimantPhone, setClaimantPhone] = useState('9820012345');
-  const [claimantAddress, setClaimantAddress] = useState('Flat 402, Shivneri CHS, Kothrud, Pune 411038');
-  const [claimantEmail, setClaimantEmail] = useState('sunil.patil@vardhaman.in');
+  const [claimantName, setClaimantName] = useState('');
+  const [claimantPhone, setClaimantPhone] = useState('');
+  const [claimantAddress, setClaimantAddress] = useState('');
+  const [claimantEmail, setClaimantEmail] = useState('');
   const [opponentName, setOpponentName] = useState('');
   const [opponentAddress, setOpponentAddress] = useState('');
   const [claimAmount, setClaimAmount] = useState('');
   const [factualNarrative, setFactualNarrative] = useState('');
-  const [advocateSignatoryName, setAdvocateSignatoryName] = useState(() => user?.name || 'Adv. Rajeshwar Rao');
-  const [advocateBarEnrolment, setAdvocateBarEnrolment] = useState(() => user?.barRegistrationNumber || user?.barEnrolment || 'MAH/4829/2012');
+  const [advocateSignatoryName, setAdvocateSignatoryName] = useState(() => user?.name || '');
+  const [advocateBarEnrolment, setAdvocateBarEnrolment] = useState(() => user?.barRegistrationNumber || user?.barEnrolment || '');
   const [showNoticePreviewModal, setShowNoticePreviewModal] = useState(false);
   const [copiedNoticeSuccess, setCopiedNoticeSuccess] = useState(false);
   const [latestGeneratedNotice, setLatestGeneratedNotice] = useState(null);
   const [isEditingNoticeDraft, setIsEditingNoticeDraft] = useState(false);
   const [editableDraftContent, setEditableDraftContent] = useState('');
   const [isSendingNoticeToClient, setIsSendingNoticeToClient] = useState(false);
+  const [shareNoticeConfirmTarget, setShareNoticeConfirmTarget] = useState(null);
+  const [linkedClientsRefreshTick, setLinkedClientsRefreshTick] = useState(0);
   const [noticeActiveTab, setNoticeActiveTab] = useState('generator'); // 'generator' | 'history'
   const [noticesHistory, setNoticesHistory] = useState(() => {
     return nyaySetuDataService.getNotices('advocate', user?.id || user?.uid, user?.email);
   });
 
-  // Dynamic list of clients linked to the logged-in Advocate
+  // Dynamic list of clients linked to or selectable by the logged-in Advocate
   const advocateLinkedClients = useMemo(() => {
     return nyaySetuDataService.getAdvocateLinkedClients(user?.email, user?.id || user?.uid);
-  }, [user?.email, user?.id, user?.uid, casesList]);
+  }, [user?.email, user?.id, user?.uid, casesList, linkedClientsRefreshTick]);
 
   // Synchronize Advocate profile credentials
   useEffect(() => {
@@ -1520,21 +1459,45 @@ export default function DashboardScreen({ initialMenu }) {
     }
   }, [user, selectedPersona]);
 
-  // Sync notices history when Advocate changes or on real-time data events
+  // Sync notices history & linked clients from Firebase in real time
   useEffect(() => {
+    const uidTerm = user?.uid || user?.id || '';
+    const emailTerm = user?.email || '';
+    setNoticesHistory([]);
+
     const loadNotices = () => {
-      const list = nyaySetuDataService.getNotices('advocate', user?.id || user?.uid, user?.email);
-      setNoticesHistory(list);
+      const list = nyaySetuDataService.getNotices('advocate', uidTerm, emailTerm);
+      setNoticesHistory(Array.isArray(list) ? list : []);
     };
     loadNotices();
+
+    if (nyaySetuDataService.fetchClientsFromFirebase) {
+      nyaySetuDataService.fetchClientsFromFirebase().then(() => {
+        setLinkedClientsRefreshTick((t) => t + 1);
+      });
+    }
 
     const handleSync = (e) => {
       if (e.detail?.type === 'notices') {
         loadNotices();
       }
+      if (e.detail?.type === 'clients' || e.detail?.type === 'cases' || e.detail?.type === 'consultations') {
+        setLinkedClientsRefreshTick((t) => t + 1);
+      }
     };
     window.addEventListener(DATA_CHANGE_EVENT, handleSync);
-    return () => window.removeEventListener(DATA_CHANGE_EVENT, handleSync);
+    const unsubNotices = nyaySetuDataService.subscribeToNotices
+      ? nyaySetuDataService.subscribeToNotices(
+          { role: 'advocate', userId: uidTerm, userEmail: emailTerm },
+          (remoteList) => {
+            setNoticesHistory(Array.isArray(remoteList) ? remoteList : []);
+          }
+        )
+      : () => {};
+    return () => {
+      window.removeEventListener(DATA_CHANGE_EVENT, handleSync);
+      if (unsubNotices) unsubNotices();
+    };
   }, [user?.id, user?.uid, user?.email]);
 
   // Client Selection Handler: Auto-populates Client details from record
@@ -1580,10 +1543,17 @@ export default function DashboardScreen({ initialMenu }) {
     }));
   }, [selectedNoticeClientId, advocateLinkedClients, casesList]);
 
-  // Generates statutory legal notice as DRAFT (Does NOT send to client automatically!)
+  // Generates statutory legal notice with initial status "Not Shared" (Private to Advocate; zero Client notification!)
   const handleGenerateNotice = async () => {
+    const selectedClientObj = advocateLinkedClients.find(
+      (c) => c.id === selectedNoticeClientId || c.uid === selectedNoticeClientId
+    );
+    if (!selectedClientObj && !selectedNoticeClientId) {
+      showToast('⚠️ Please select a Client from "Select Client" before generating the Legal Notice.');
+      return;
+    }
     if (!claimantName.trim()) {
-      showToast('⚠️ Please select or enter Petitioner / Complainant Name.');
+      showToast('⚠️ Please enter Petitioner / Complainant Name.');
       return;
     }
     if (!claimantAddress.trim()) {
@@ -1607,18 +1577,26 @@ export default function DashboardScreen({ initialMenu }) {
       return;
     }
 
+    const resolvedAdvUid = String(user?.uid || user?.id || '').trim();
+    if (!resolvedAdvUid) {
+      showToast('⚠️ Unable to verify your Advocate UID. Please sign in again.');
+      return;
+    }
+    const resolvedClientUid = String(selectedNoticeClientId || selectedClientObj?.uid || selectedClientObj?.id || '').trim();
+    if (!resolvedClientUid) {
+      showToast('⚠️ Selected Client UID could not be verified.');
+      return;
+    }
+    const resolvedClientEmail = String(claimantEmail || selectedClientObj?.email || '').toLowerCase().trim();
+
     const oppName = opponentName.trim();
     const oppAddr = opponentAddress.trim();
     const narrative = factualNarrative.trim();
     const cleanAmt = claimAmount ? claimAmount.replace(/[^0-9]/g, '') : '500000';
     const finalAmount = cleanAmt ? `₹${parseInt(cleanAmt, 10).toLocaleString('en-IN')}` : '₹5,00,000';
+    const noticeId = `notice-${Date.now()}`;
     const refNo = `NYAY/LN/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`;
-
-    const selectedClientObj = advocateLinkedClients.find(
-      (c) => c.id === selectedNoticeClientId || c.uid === selectedNoticeClientId
-    );
-    const resolvedClientEmail = claimantEmail || selectedClientObj?.email || (claimantName.toLowerCase().includes('sunil') ? 'sunil.patil@vardhaman.in' : 'client@nyaysetu.in');
-    const resolvedClientUid = selectedNoticeClientId || selectedClientObj?.uid || selectedClientObj?.id || 'cli_1';
+    const nowIso = new Date().toISOString();
 
     // Standardized Formal Legal Draft Content
     const generatedDraftText = `LEGAL DEMAND NOTICE UNDER ${noticeClassification.toUpperCase()}
@@ -1655,27 +1633,73 @@ Advocate for Claimant
 Bar Council Enrolment No: ${advocateBarEnrolment}
 High Court of Judicature at Bombay`;
 
+    // Generate authentic PDF Blob & store PDF URL
+    let generatedPdfUrl = '';
+    let generatedStoragePath = '';
+    let formattedSize = '240 KB';
+    try {
+      const pdfDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      pdfDoc.setFont('times', 'bold');
+      pdfDoc.setFontSize(14);
+      pdfDoc.text(`${advocateSignatoryName.toUpperCase()} & ASSOCIATES`, 105, 18, { align: 'center' });
+      pdfDoc.setFont('times', 'normal');
+      pdfDoc.setFontSize(10);
+      pdfDoc.text(`Bar Council Enrolment: ${advocateBarEnrolment || 'Verified'}`, 105, 24, { align: 'center' });
+      pdfDoc.line(15, 28, 195, 28);
+      pdfDoc.setFontSize(11);
+      const wrappedLines = pdfDoc.splitTextToSize(generatedDraftText, 178);
+      let cursorY = 36;
+      wrappedLines.forEach((line) => {
+        if (cursorY > 278) {
+          pdfDoc.addPage();
+          cursorY = 20;
+        }
+        pdfDoc.text(line, 16, cursorY);
+        cursorY += 5.5;
+      });
+      const pdfBlob = pdfDoc.output('blob');
+      formattedSize = pdfBlob.size < 1024 * 1024
+        ? `${Math.max(1, Math.round(pdfBlob.size / 1024))} KB`
+        : `${(pdfBlob.size / (1024 * 1024)).toFixed(1)} MB`;
+      const cleanRef = refNo.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const uploadMeta = await nyaySetuDataService.uploadNoticePdfToStorage(pdfBlob, {
+        advocateUid: resolvedAdvUid,
+        clientUid: resolvedClientUid,
+        noticeId,
+        fileName: `Statutory_Legal_Notice_${cleanRef}.pdf`,
+        sharingStatus: 'Not Shared',
+      });
+      generatedPdfUrl = uploadMeta.pdfUrl || '';
+      generatedStoragePath = uploadMeta.storagePath || '';
+    } catch (pdfErr) {
+      console.warn('Notice PDF generation fallback:', pdfErr.message);
+    }
+
     const newNotice = {
-      id: `notice-${Date.now()}`,
-      noticeId: `notice-${Date.now()}`,
+      id: noticeId,
+      noticeId: noticeId,
       refNo: refNo,
       title: `Statutory Legal Demand Notice: ${claimantName} vs ${oppName}`,
       category: noticeClassification,
       noticeClassification: noticeClassification,
-      size: '1.4 MB',
+      size: formattedSize,
       type: 'pdf',
-      caseId: selectedNoticeCaseId || 'general',
+      pdfUrl: generatedPdfUrl,
+      fileUrl: generatedPdfUrl,
+      fileURL: generatedPdfUrl,
+      storagePath: generatedStoragePath,
+      caseId: selectedNoticeCaseId || '',
       caseNumber: selectedNoticeCaseId || `LN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
       clientUid: resolvedClientUid,
       clientId: resolvedClientUid,
-      clientName: claimantName,
+      clientName: claimantName.trim(),
       clientEmail: resolvedClientEmail,
       clientPhone: claimantPhone,
       clientAddress: claimantAddress,
-      advocateUid: user?.id || user?.uid || 'usr_adv_1',
-      advocateId: user?.id || user?.uid || 'usr_adv_1',
+      advocateUid: resolvedAdvUid,
+      advocateId: resolvedAdvUid,
       advocateName: advocateSignatoryName,
-      advocateEmail: user?.email || 'rajeshwar.rao@nyaysetu.in',
+      advocateEmail: String(user?.email || '').toLowerCase().trim(),
       advocateBarEnrolment: advocateBarEnrolment,
       opponentName: oppName,
       opponentAddress: oppAddr,
@@ -1684,47 +1708,100 @@ High Court of Judicature at Bombay`;
       factualNarrative: narrative,
       draftContent: generatedDraftText,
       date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
       court: 'High Court of Judicature at Bombay',
       sharedBy: 'advocate',
       isSharedWithClient: false,
       isLegalNotice: true,
       encrypted: true,
-      noticeStatus: 'draft', // DRAFT - Not automatically sent until Advocate review & approval!
+      sharingStatus: 'Not Shared',
+      noticeStatus: 'draft', // Explicitly private ("Not Shared") until Advocate confirms "Share with Client"
     };
 
-    // Save as DRAFT in Firebase and localStorage
+    // Save privately in Firebase (Not Shared - visible only to Advocate)
     const saved = await nyaySetuDataService.saveNotice(newNotice);
     setLatestGeneratedNotice(saved);
     setEditableDraftContent(saved.draftContent || generatedDraftText);
     setIsEditingNoticeDraft(false);
     setNoticesHistory((prev) => [saved, ...prev.filter((n) => n.id !== saved.id)]);
     setShowNoticePreviewModal(true);
-    showToast(`📜 Notice draft (${refNo}) generated! Review the PDF draft below before sending to client.`);
+    showToast(`📜 Notice (${refNo}) saved with status "Not Shared". Click "Share with Client" to share it with ${claimantName}.`);
   };
 
-  // Review & Send Notice to Client Action (Explicit approval)
-  const handleSendNoticeToClient = async (noticeObj = null) => {
-    const target = noticeObj || latestGeneratedNotice;
-    if (!target) return;
+  // Opens confirmation popup before sharing Legal Notice with Client
+  const handleSendNoticeToClient = (noticeObj = null) => {
+    const rawTarget = noticeObj || latestGeneratedNotice;
+    if (!rawTarget) return;
 
-    if (!window.confirm(`Are you sure you want to approve and send this Statutory Notice (${target.refNo}) to Client "${target.clientName}"? It will become visible in their Documents & Legal Notices section.`)) {
+    const targetId = String(rawTarget.id || '').startsWith('doc-') ? rawTarget.id.replace(/^doc-/, '') : rawTarget.id;
+    const matchedHistory = noticesHistory.find((n) => n.id === targetId || n.noticeId === targetId) || rawTarget;
+    const target = {
+      ...matchedHistory,
+      ...rawTarget,
+      id: matchedHistory.id || targetId,
+      noticeId: matchedHistory.noticeId || targetId,
+    };
+
+    const targetClientUid = String(target.clientUid || target.clientId || '').trim();
+    if (!targetClientUid) {
+      showToast('⚠️ Selected Client UID is missing. Assign a valid linked Client before sharing.');
       return;
     }
 
+    setShareNoticeConfirmTarget(target);
+  };
+
+  // Confirms sharing after Advocate clicks "Confirm Share"
+  const handleConfirmShareNoticeWithClient = async () => {
+    const target = shareNoticeConfirmTarget;
+    if (!target || isSendingNoticeToClient) return;
+
     setIsSendingNoticeToClient(true);
     try {
-      const updated = await nyaySetuDataService.sendNoticeToClient(target.id, user?.id || user?.uid);
+      const updated = await nyaySetuDataService.shareNoticeWithClient(target.id, user?.uid || user?.id);
       if (updated) {
-        setLatestGeneratedNotice(updated);
-        setNoticesHistory((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-        setDocumentsList((prev) => [updated, ...prev.filter((d) => d.id !== updated.id && d.id !== `doc-${updated.id}`)]);
-        showToast(`✅ Legal Notice officially reviewed, approved, and dispatched to Client ${target.clientName}!`);
+        if (latestGeneratedNotice && (latestGeneratedNotice.id === updated.id || latestGeneratedNotice.noticeId === updated.id)) {
+          setLatestGeneratedNotice(updated);
+        }
+        setNoticesHistory((prev) => [updated, ...prev.filter((n) => n.id !== updated.id && n.noticeId !== updated.id)]);
+        const advUid = user?.uid || user?.id || '';
+        const scopedDocs = nyaySetuDataService.getDocuments({
+          role: 'advocate',
+          userId: advUid,
+          userEmail: user?.email || '',
+          userName: user?.name || '',
+        });
+        setDocumentsList(Array.isArray(scopedDocs) ? scopedDocs : []);
+        if (selectedDocForPreview && (selectedDocForPreview.id === `doc-${updated.id}` || selectedDocForPreview.id === updated.id)) {
+          setSelectedDocForPreview((prev) => (prev ? { ...prev, sharingStatus: 'Shared', isSharedWithClient: true, noticeStatus: 'sent_to_client', status: 'Shared' } : null));
+        }
+        setShareNoticeConfirmTarget(null);
+        showToast(`✅ Legal Notice shared with Client ${updated.clientName}! Status is now "Shared".`);
       }
     } catch (err) {
-      showToast(`❌ Error sending notice to client: ${err?.message || err}`);
+      showToast(`❌ Error sharing notice with client: ${err?.message || err}`);
     } finally {
       setIsSendingNoticeToClient(false);
+    }
+  };
+
+  // Confirms external dispatch delivery status ONLY when delivered through a supported method
+  const handleMarkNoticeDelivered = async (noticeObj) => {
+    if (!noticeObj) return;
+    const targetId = String(noticeObj.id || '').startsWith('doc-') ? noticeObj.id.replace(/^doc-/, '') : noticeObj.id;
+    const method = window.prompt('Enter confirmed delivery method (e.g. Registered Speed Post (RPAD), Verified Email Dispatch, Hand Delivery):', 'Registered Speed Post (RPAD)');
+    if (!method || !method.trim()) return;
+    try {
+      const updated = await nyaySetuDataService.markNoticeDelivered(targetId, method.trim(), user?.uid || user?.id);
+      if (updated) {
+        if (latestGeneratedNotice && latestGeneratedNotice.id === updated.id) {
+          setLatestGeneratedNotice(updated);
+        }
+        setNoticesHistory((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        showToast(`📮 Delivery confirmed via ${method.trim()}. Status updated to "Delivered".`);
+      }
+    } catch (err) {
+      showToast(`❌ ${err?.message || err}`);
     }
   };
 
@@ -1865,6 +1942,12 @@ High Court of Judicature at Bombay`;
   // Calendar & Appointments State - Isolated per logged-in Advocate
   const [appointmentsList, setAppointmentsList] = useState([]);
   const [incomingRequests, setIncomingRequests] = useState([]);
+  const [isLoadingConsultations, setIsLoadingConsultations] = useState(true);
+  const [consultationsError, setConsultationsError] = useState('');
+  const [consultationAdvocatesList, setConsultationAdvocatesList] = useState(() => {
+    const initial = nyaySetuDataService.getAdvocates?.() || [];
+    return initial;
+  });
   const [selectedConsultationForNewCase, setSelectedConsultationForNewCase] = useState(null);
   const [calendarSubTab, setCalendarSubTab] = useState('appointments'); // 'appointments' | 'hearings'
   const [appointmentFilter, setAppointmentFilter] = useState('All');
@@ -1874,18 +1957,84 @@ High Court of Judicature at Bombay`;
   const [activeAppointmentRoom, setActiveAppointmentRoom] = useState(null);
   const [showBookAppointmentModal, setShowBookAppointmentModal] = useState(false);
 
-  // Sync consultations & incoming requests with strict Advocate isolation
-  useEffect(() => {
-    const syncConsultations = () => {
+  const normalizeConsultationStatusLabel = (rawStatus) => {
+    const s = String(rawStatus || 'Pending').trim();
+    const lower = s.toLowerCase();
+    if (lower === 'scheduled' || lower === 'confirmed' || lower === 'approved') return 'Approved';
+    if (lower === 'requested' || lower === 'pending') return 'Pending';
+    if (lower === 'rejected' || lower === 'declined') return 'Rejected';
+    if (lower === 'cancelled' || lower === 'canceled') return 'Cancelled';
+    if (lower === 'completed') return 'Completed';
+    if (lower === 'converted to case' || lower === 'case created') return 'Converted to Case';
+    return s;
+  };
+
+  const formatConsultationModeLabel = (modeValue) => {
+    const raw = String(modeValue || 'Audio Consultation').trim();
+    const lower = raw.toLowerCase();
+    if (lower.includes('person') || lower.includes('offline') || lower.includes('chamber') || lower.includes('office')) {
+      return `Offline • ${raw}`;
+    }
+    return `Online • ${raw}`;
+  };
+
+  const buildConsultationCardModel = (item, advocateNameFallback = '') => {
+    const rawStatus = item.status || 'Pending';
+    const displayStatus = normalizeConsultationStatusLabel(rawStatus);
+    const modeLabel = item.mode || 'Audio Consultation';
+    const isOffline = /person|offline|chamber|office/i.test(modeLabel);
+    const preferredTime = item.timeRaw || (item.dateTime && item.dateTime.includes('•') ? item.dateTime.split('•')[1]?.trim() : '');
+    const formattedDateTime = item.dateTime || [item.dateRaw, preferredTime].filter(Boolean).join(' • ') || 'Date TBD';
+
+    return {
+      id: item.id,
+      type: modeLabel,
+      modeCategory: isOffline ? 'Offline' : 'Online',
+      modeDisplay: formatConsultationModeLabel(modeLabel),
+      status: displayStatus,
+      rawStatus,
+      advocateId: item.advocateId || '',
+      advocateUid: item.advocateUid || '',
+      advocateName: item.advocateName || advocateNameFallback || 'Assigned Counsel',
+      advocateEmail: item.advocateEmail || '',
+      clientName: item.clientName || 'Litigant Client',
+      clientEmail: item.clientEmail || '',
+      clientMobile: item.clientMobile || '',
+      citizenUid: item.citizenUid || item.clientId || '',
+      requesterRole: item.requesterRole || 'Client',
+      dateTime: formattedDateTime,
+      dateRaw: item.dateRaw || '',
+      timeRaw: preferredTime || '',
+      description: item.purpose || item.description || 'Legal consultation session',
+      fee: item.fee ? (String(item.fee).startsWith('Fee:') ? item.fee : `Fee: ${item.fee}`) : 'Fee: ₹2,500',
+      amount: item.fee || '₹2,500',
+      caseNo: item.caseNumber || item.caseNo || 'Pre-Litigation',
+      roomId: item.meetingLink ? item.meetingLink.split('/').pop() : `NYAY-ROOM-${String(item.id || '').slice(-4).toUpperCase() || '4092'}`,
+      enrolment: item.enrolment || user?.barRegistrationNumber || user?.barEnrolment || '',
+      court: item.court || (Array.isArray(user?.practiceCourts) ? user.practiceCourts[0] : (user?.courts || '')),
+      documentAttachment: item.documentAttachment || null,
+      meetingLink: item.meetingLink || '',
+      duration: item.duration || '45 mins',
+      notes: item.advocateNotes || item.rejectionReason || item.notes || 'Consultation record processed.',
+      createdAt: item.createdAt || '',
+      updatedAt: item.updatedAt || '',
+    };
+  };
+
+  const refreshConsultationsFromService = () => {
+    try {
       const advocateEmail = user?.email || '';
       const advocateId = user?.id || user?.uid || '';
       const advocateUid = user?.uid || user?.id || '';
       const advocateName = user?.name || '';
 
-      const all = nyaySetuDataService.getConsultations('advocate', advocateEmail, advocateId, advocateName, advocateUid);
-      const pending = all.filter((c) => c.status === 'Pending' || c.status === 'Requested');
+      const all = nyaySetuDataService.getConsultations('advocate', advocateEmail, advocateId, advocateName, advocateUid) || [];
 
-      // Deduplicate pending requests
+      const pending = all.filter((c) => {
+        const st = String(c.status || '').toLowerCase();
+        return st === 'pending' || st === 'requested';
+      });
+
       const seen = new Set();
       const uniquePending = [];
       for (const p of pending) {
@@ -1897,115 +2046,136 @@ High Court of Judicature at Bombay`;
       }
       setIncomingRequests(uniquePending);
 
-      // Confirmed/accepted appointments only (Scheduled, Confirmed, Case Created, Converted to Case)
-      const scheduledFromService = all.filter(
-        (c) => c.status === 'Scheduled' || c.status === 'Confirmed' || c.status === 'Case Created' || c.status === 'Converted to Case'
-      );
+      // Show all Advocate consultations (Pending, Approved/Scheduled, Rejected, Completed, Cancelled, Converted to Case)
+      const mappedAll = all.map((item) => buildConsultationCardModel(item, advocateName));
+      setAppointmentsList(mappedAll);
 
-      // Initial demo appointments strictly matching this advocate
-      const clean = (s) => (s || '').replace(/^(adv\.|advocate)\s*/i, '').trim().toLowerCase();
-      const uName = clean(advocateName);
-      const uEmail = (advocateEmail || '').toLowerCase().trim();
-      const uId = advocateUid || advocateId;
+      // Consultation History: all previously processed consultation requests (Approved/Scheduled, Rejected, Completed, Cancelled, Converted to Case)
+      const historyStatuses = new Set([
+        'approved',
+        'scheduled',
+        'confirmed',
+        'rejected',
+        'declined',
+        'completed',
+        'cancelled',
+        'canceled',
+        'converted to case',
+        'case created',
+      ]);
+      const processedHistory = all
+        .filter((c) => historyStatuses.has(String(c.status || '').trim().toLowerCase()))
+        .map((item) => buildConsultationCardModel(item, advocateName));
 
-      const matchingInitial = INITIAL_APPOINTMENTS.filter((apt) => {
-        const aName = clean(apt.advocateName);
-        const isRao = (uEmail === 'rajeshwar.rao@nyaysetu.in' || uId === 'usr_adv_1' || uName.includes('rajeshwar')) && aName.includes('rajeshwar');
-        const isMeenakshi = (uEmail === 'meenakshi.s@nyaysetu.in' || uEmail === 'meenakshi@gmail.com' || uName.includes('meenakshi')) && aName.includes('meenakshi');
-        const isShinde = (uEmail.includes('shinde') || uName.includes('shinde')) && aName.includes('shinde');
-        const isKothari = (uEmail.includes('kothari') || uName.includes('kothari')) && aName.includes('kothari');
-        return isRao || isMeenakshi || isShinde || isKothari;
-      });
+      setConsultationHistoryList(processedHistory);
+      setConsultationsError('');
+    } catch (err) {
+      console.error('Error processing consultation records:', err);
+      setConsultationsError(err?.message || 'Unable to load consultation records from Firebase.');
+    }
+  };
 
-      const apptMap = new Map();
-      matchingInitial.forEach((apt) => apptMap.set(apt.id, apt));
-      scheduledFromService.forEach((item) => {
-        const mappedApt = {
-          id: item.id,
-          type: item.mode || 'Audio Consultation',
-          status: item.status || 'Scheduled',
-          advocateName: item.advocateName || advocateName,
-          clientName: item.clientName || 'Litigant Client',
-          dateTime: item.dateTime || `${item.dateRaw} • ${item.timeRaw}`,
-          dateRaw: item.dateRaw,
-          timeRaw: item.timeRaw,
-          description: item.purpose || 'Legal consultation session',
-          fee: item.fee ? `Fee: ${item.fee} (Paid)` : 'Fee: ₹2,500 (Paid)',
-          amount: item.fee || '₹2,500',
-          caseNo: item.caseNumber || 'Pre-Litigation',
-          roomId: item.meetingLink ? item.meetingLink.split('/').pop() : `NYAY-ROOM-${Math.floor(1000 + Math.random() * 9000)}`,
-          enrolment: user?.barRegistrationNumber || user?.barEnrolment || 'MAH/0734/2026',
-          court: Array.isArray(user?.practiceCourts) ? user.practiceCourts[0] : (user?.courts || 'Bombay High Court'),
-          documentAttachment: item.documentAttachment,
-          clientMobile: item.clientMobile,
-          clientEmail: item.clientEmail,
-          meetingLink: item.meetingLink,
-          statusType: item.status === 'Scheduled' || item.status === 'Confirmed' ? 'active' : 'completed',
-        };
-        apptMap.set(item.id, mappedApt);
-      });
+  // Sync consultations & incoming requests with strict logged-in Advocate isolation
+  useEffect(() => {
+    let isMounted = true;
+    const advocateEmail = user?.email || '';
+    const advocateId = user?.id || user?.uid || '';
+    const advocateUid = user?.uid || user?.id || '';
 
-      setAppointmentsList(Array.from(apptMap.values()));
+    // Clear previous user's consultation state before syncing
+    setIncomingRequests([]);
+    setAppointmentsList([]);
+    setConsultationHistoryList([]);
+    setConsultationsError('');
+    setIsLoadingConsultations(true);
 
-      // Completed / rejected consultations for history (Advocate-isolated)
-      const completedFromService = all.filter(
-        (c) => c.status === 'Completed' || c.status === 'Rejected'
-      );
-      const matchingHistoryInitial = INITIAL_CONSULTATION_HISTORY.filter((hist) => {
-        const aName = clean(hist.advocateName);
-        const isRao = (uEmail === 'rajeshwar.rao@nyaysetu.in' || uId === 'usr_adv_1' || uName.includes('rajeshwar')) && aName.includes('rajeshwar');
-        const isMeenakshi = (uEmail === 'meenakshi.s@nyaysetu.in' || uEmail === 'meenakshi@gmail.com' || uName.includes('meenakshi')) && aName.includes('meenakshi');
-        const isShinde = (uEmail.includes('shinde') || uName.includes('shinde')) && aName.includes('shinde');
-        return isRao || isMeenakshi || isShinde;
-      });
+    const loadAdvocates = async () => {
+      try {
+        const remoteAdvs = await nyaySetuDataService.fetchAdvocatesFromFirebase?.();
+        const mergedAdvs = (remoteAdvs && remoteAdvs.length > 0)
+          ? remoteAdvs
+          : (nyaySetuDataService.getAdvocates?.() || []);
+        if (!isMounted) return;
+        setConsultationAdvocatesList(mergedAdvs);
+        if (mergedAdvs.length > 0) {
+          setBookAdvocate((prev) => {
+            const exists = mergedAdvs.some(
+              (a) => a.uid === prev || a.id === prev || a.name === prev
+            );
+            if (prev && exists) return prev;
+            const selfMatch = mergedAdvs.find(
+              (a) => (advocateUid && (a.uid === advocateUid || a.id === advocateUid)) ||
+                (advocateEmail && a.email?.toLowerCase() === advocateEmail.toLowerCase())
+            );
+            const chosen = selfMatch || mergedAdvs[0];
+            return chosen.uid || chosen.id || chosen.name;
+          });
+        }
+      } catch (e) {
+        console.warn('Could not load advocates directory:', e);
+      }
+    };
+    loadAdvocates();
 
-      const histMap = new Map();
-      matchingHistoryInitial.forEach((h) => histMap.set(h.id, h));
-      completedFromService.forEach((item) => {
-        histMap.set(item.id, {
-          id: item.id,
-          type: item.mode || 'Audio Consultation',
-          status: item.status,
-          advocateName: item.advocateName || advocateName,
-          clientName: item.clientName || 'Litigant Client',
-          dateTime: item.dateTime || `${item.dateRaw} • ${item.timeRaw}`,
-          description: item.purpose || 'Legal consultation session',
-          fee: item.fee ? `Fee: ${item.fee} (Paid)` : 'Fee: ₹2,500 (Paid)',
-          amount: item.fee || '₹2,500',
-          caseNo: item.caseNumber || 'Pre-Litigation',
-          duration: item.duration || '40 mins',
-          notes: item.advocateNotes || item.rejectionReason || 'Consultation record archived.',
-        });
-      });
-      setConsultationHistoryList(Array.from(histMap.values()));
+    const syncConsultations = () => {
+      if (!isMounted) return;
+      refreshConsultationsFromService();
     };
 
     syncConsultations();
+    const safetyTimer = setTimeout(() => {
+      if (isMounted) setIsLoadingConsultations(false);
+    }, 3500);
+
     window.addEventListener(DATA_CHANGE_EVENT, syncConsultations);
-    const unsub = nyaySetuDataService.subscribeToConsultations(() => syncConsultations());
+    const unsub = nyaySetuDataService.subscribeToConsultations(
+      () => {
+        if (!isMounted) return;
+        clearTimeout(safetyTimer);
+        syncConsultations();
+        setIsLoadingConsultations(false);
+      },
+      {
+        role: 'advocate',
+        advocateUid,
+        advocateId,
+        advocateEmail,
+        onError: (err) => {
+          if (!isMounted) return;
+          clearTimeout(safetyTimer);
+          setConsultationsError(err?.message || 'Failed to sync consultations from Firebase Firestore.');
+          setIsLoadingConsultations(false);
+        },
+      }
+    );
+
     return () => {
+      isMounted = false;
+      clearTimeout(safetyTimer);
       window.removeEventListener(DATA_CHANGE_EVENT, syncConsultations);
       if (unsub) unsub();
     };
-  }, [user, selectedPersona]);
+  }, [user?.uid, user?.id, user?.email, selectedPersona]);
 
   const handleAcceptIncomingConsultation = async (reqId) => {
     try {
       const advocateName = user?.name || 'Assigned Counsel';
       await nyaySetuDataService.acceptConsultation(reqId, advocateName);
-      showToast('✅ Consultation Accepted! Confirmed appointment scheduled.');
+      refreshConsultationsFromService();
+      showToast('✅ Consultation Approved! Added to Consultation History and active schedule.');
     } catch (e) {
-      showToast(`❌ Error accepting consultation: ${e.message}`);
+      showToast(`❌ Error approving consultation: ${e.message}`);
     }
   };
 
   const handleRejectIncomingConsultation = async (reqId) => {
     try {
       const advocateName = user?.name || 'Assigned Counsel';
-      await nyaySetuDataService.rejectConsultation(reqId, advocateName, 'Advocate unavailable due to High Court hearing conflict');
-      showToast('⚠️ Consultation request declined.');
+      await nyaySetuDataService.rejectConsultation(reqId, advocateName, 'Advocate unavailable for requested time slot');
+      refreshConsultationsFromService();
+      showToast('⚠️ Consultation request rejected and archived in Consultation History.');
     } catch (e) {
-      showToast(`❌ Error declining consultation: ${e.message}`);
+      showToast(`❌ Error rejecting consultation: ${e.message}`);
     }
   };
 
@@ -2016,13 +2186,19 @@ High Court of Judicature at Bombay`;
       list = list.filter((item) => item.dateRaw === selectedCalendarDate);
     }
     if (appointmentFilter && appointmentFilter !== 'All') {
-      list = list.filter((item) => item.type === appointmentFilter);
+      list = list.filter((item) => {
+        if (appointmentFilter === 'Online') return item.modeCategory === 'Online';
+        if (appointmentFilter === 'Offline') return item.modeCategory === 'Offline';
+        return item.type === appointmentFilter;
+      });
     }
     if (appointmentSearchQuery.trim()) {
       const q = appointmentSearchQuery.toLowerCase();
       list = list.filter((item) =>
-        item.advocateName.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q) ||
+        (item.clientName || '').toLowerCase().includes(q) ||
+        (item.advocateName || '').toLowerCase().includes(q) ||
+        (item.description || '').toLowerCase().includes(q) ||
+        (item.status || '').toLowerCase().includes(q) ||
         (item.caseNo && item.caseNo.toLowerCase().includes(q))
       );
     }
@@ -2050,12 +2226,13 @@ High Court of Judicature at Bombay`;
   const [consultationHistoryList, setConsultationHistoryList] = useState([]);
 
   // Book Consultation Form State
-  const [bookAdvocate, setBookAdvocate] = useState('Adv. Rajeshwar Rao');
+  const [bookAdvocate, setBookAdvocate] = useState('');
   const [bookType, setBookType] = useState('Audio Consultation');
-  const [bookDate, setBookDate] = useState('2026-11-28');
+  const [bookDate, setBookDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [bookSlot, setBookSlot] = useState('11:00 AM - 11:45 AM');
   const [bookNotes, setBookNotes] = useState('');
-  const [bookCaseNumber, setBookCaseNumber] = useState('CS/1402/2023');
+  const [bookCaseNumber, setBookCaseNumber] = useState('');
+  const [isBookingSubmitting, setIsBookingSubmitting] = useState(false);
 
   // Call duration counter effect
   useEffect(() => {
@@ -2078,48 +2255,81 @@ High Court of Judicature at Bombay`;
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const handleScheduleConsultationForm = (e) => {
+  const resolveSelectedAdvocate = (selectedKey) => {
+    if (!consultationAdvocatesList || consultationAdvocatesList.length === 0) return null;
+    return (
+      consultationAdvocatesList.find(
+        (a) => a.uid === selectedKey || a.id === selectedKey || a.email === selectedKey || a.name === selectedKey
+      ) || consultationAdvocatesList[0]
+    );
+  };
+
+  const handleScheduleConsultationForm = async (e) => {
     e.preventDefault();
-    const formattedDate = new Date(bookDate).toLocaleDateString('en-GB', {
-      weekday: 'long',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric'
-    });
-    const feeText = bookAdvocate.includes('Sundaram') ? 'Fee: ₹4000 (Paid)' : 'Fee: ₹2500 (Paid)';
-    const amountVal = bookAdvocate.includes('Sundaram') ? '₹4000' : '₹2500';
-    const newAppointment = {
-      id: `apt-${Date.now()}`,
-      type: bookType,
-      status: 'Scheduled',
-      advocateName: bookAdvocate,
-      clientName: user?.name || 'M/s Vardhaman Logistics Pvt Ltd',
-      dateTime: `${formattedDate} • ${bookSlot.split(' - ')[0]}`,
-      dateRaw: bookDate,
-      timeRaw: bookSlot.split(' - ')[0],
-      description: bookNotes.trim() || `Consultation regarding ${bookCaseNumber} strategy and court hearings.`,
-      fee: feeText,
-      amount: amountVal,
-      caseNo: bookCaseNumber,
-      roomId: `NYAY-ROOM-${Math.floor(1000 + Math.random() * 9000)}`,
-    };
-    setAppointmentsList((prev) => [newAppointment, ...prev]);
-    setSelectedMenu('consultation-appointments');
-    setBookNotes('');
-    showToast(`📅 Consultation with ${bookAdvocate} confirmed for ${formattedDate}!`);
+    if (isBookingSubmitting) return;
+
+    const selectedAdv = resolveSelectedAdvocate(bookAdvocate);
+    if (!selectedAdv) {
+      showToast('⚠️ Please select a Bar Council Verified Advocate.');
+      return;
+    }
+
+    setIsBookingSubmitting(true);
+    try {
+      const formattedDate = new Date(bookDate).toLocaleDateString('en-GB', {
+        weekday: 'long',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      });
+      const startTime = bookSlot.split(' - ')[0] || bookSlot;
+      const feeStr = selectedAdv.fee || (bookType.includes('Person') ? '₹3,500' : '₹1,500');
+
+      await nyaySetuDataService.bookConsultation({
+        advocateId: selectedAdv.id || selectedAdv.uid || '',
+        advocateUid: selectedAdv.uid || selectedAdv.id || '',
+        advocateName: selectedAdv.name || 'Assigned Counsel',
+        advocateEmail: selectedAdv.email || '',
+        citizenUid: user?.uid || user?.id || '',
+        clientId: user?.id || user?.uid || '',
+        clientName: user?.name || 'Litigant Client',
+        clientEmail: user?.email || '',
+        clientMobile: user?.mobile || user?.phone || '',
+        requesterRole: user?.role || selectedPersona || 'advocate',
+        mode: bookType,
+        dateRaw: bookDate,
+        timeRaw: startTime,
+        dateTime: `${formattedDate} • ${bookSlot}`,
+        purpose: bookNotes.trim() || `Legal consultation regarding ${bookCaseNumber || 'matter strategy'}`,
+        caseNumber: bookCaseNumber.trim() || 'Pre-Litigation',
+        fee: feeStr,
+        court: selectedAdv.court || '',
+        enrolment: selectedAdv.enrolment || selectedAdv.barRegistrationNumber || '',
+      });
+
+      refreshConsultationsFromService();
+      setSelectedMenu(selectedMenu.startsWith('calendar') ? 'calendar-appointments' : 'consultation-appointments');
+      setBookNotes('');
+      showToast(`📅 Consultation request sent to ${selectedAdv.name} (Status: Pending) for ${formattedDate}!`);
+    } catch (err) {
+      showToast(`❌ Unable to book consultation: ${err?.message || 'Please try again.'}`);
+    } finally {
+      setIsBookingSubmitting(false);
+    }
   };
 
   const handleEndCall = () => {
     if (activeAppointmentRoom) {
-      showToast(`✅ Consultation with ${activeAppointmentRoom.advocateName} ended. Summary saved.`);
+      showToast(`✅ Consultation with ${activeAppointmentRoom.clientName || activeAppointmentRoom.advocateName} ended. Summary saved.`);
       setActiveAppointmentRoom(null);
     }
   };
 
-  const handleScheduleAppointmentSubmit = (e) => {
+  const handleScheduleAppointmentSubmit = async (e) => {
     e.preventDefault();
     if (!newAptClientName.trim()) return;
 
+    const selectedAdv = resolveSelectedAdvocate(newAptAdvocateName);
     const formattedDate = new Date(newAptDate).toLocaleDateString('en-GB', {
       weekday: 'long',
       day: '2-digit',
@@ -2127,27 +2337,35 @@ High Court of Judicature at Bombay`;
       year: 'numeric'
     });
 
-    const newApt = {
-      id: `apt-${Date.now()}`,
-      type: newAptType,
-      status: 'Scheduled',
-      advocateName: newAptAdvocateName.trim() || 'Adv. Rajeshwar Rao',
-      clientName: newAptClientName.trim(),
-      dateTime: `${formattedDate} • ${newAptTime}`,
-      dateRaw: newAptDate,
-      timeRaw: newAptTime,
-      description: newAptDescription.trim() || 'Legal consultation on case strategy and court filings.',
-      fee: `Fee: ₹${newAptFee} (Paid)`,
-      amount: `₹${newAptFee}`,
-      caseNo: newAptCaseNo.trim() || 'CS/1402/2023',
-      roomId: `NYAY-ROOM-${Math.floor(1000 + Math.random() * 9000)}`,
-    };
+    try {
+      await nyaySetuDataService.bookConsultation({
+        advocateId: selectedAdv?.id || user?.id || user?.uid || '',
+        advocateUid: selectedAdv?.uid || user?.uid || user?.id || '',
+        advocateName: selectedAdv?.name || newAptAdvocateName.trim() || user?.name || 'Assigned Counsel',
+        advocateEmail: selectedAdv?.email || user?.email || '',
+        citizenUid: user?.uid || user?.id || '',
+        clientId: user?.id || user?.uid || '',
+        clientName: newAptClientName.trim(),
+        clientEmail: user?.email || '',
+        clientMobile: user?.mobile || user?.phone || '',
+        requesterRole: user?.role || selectedPersona || 'advocate',
+        mode: newAptType,
+        dateRaw: newAptDate,
+        timeRaw: newAptTime,
+        dateTime: `${formattedDate} • ${newAptTime}`,
+        purpose: newAptDescription.trim() || 'Legal consultation on case strategy and court filings.',
+        caseNumber: newAptCaseNo.trim() || 'Pre-Litigation',
+        fee: `₹${newAptFee}`,
+      });
 
-    setAppointmentsList((prev) => [newApt, ...prev]);
-    setShowBookAppointmentModal(false);
-    setNewAptClientName('');
-    setNewAptDescription('');
-    showToast(`📅 Consultation with "${newApt.clientName}" scheduled for ${formattedDate}!`);
+      refreshConsultationsFromService();
+      setShowBookAppointmentModal(false);
+      setNewAptClientName('');
+      setNewAptDescription('');
+      showToast(`📅 Consultation request for "${newAptClientName.trim()}" saved (Pending) for ${formattedDate}!`);
+    } catch (err) {
+      showToast(`❌ Unable to save consultation: ${err?.message || 'Please try again.'}`);
+    }
   };
 
   const handleJoinConsultationRoom = (apt) => {
@@ -2191,37 +2409,78 @@ High Court of Judicature at Bombay`;
     setShowAddCaseModal(false);
   };
 
-  const handleUploadDocumentSubmit = (e) => {
+  const handleUploadDocumentSubmit = async (e) => {
     e.preventDefault();
     if (!newDocTitle.trim()) {
       showToast('⚠️ Please enter a valid document name.');
       return;
     }
 
-    const newDoc = {
+    const advocateUid = String(user?.uid || user?.id || '').trim();
+    const advocateEmail = String(user?.email || '').toLowerCase().trim();
+    const advocateName = user?.name || displayUser?.name || 'Advocate';
+    const caseNumTrimmed = newDocCaseNumber?.trim() || '';
+    const matchedCase = casesList.find(
+      (c) => (caseNumTrimmed && c.caseNumber === caseNumTrimmed) || (caseNumTrimmed && (c.id === caseNumTrimmed || c.internalCaseId === caseNumTrimmed))
+    );
+
+    const selectedFile = docFileInputRef.current?.files?.[0] || null;
+    let fileMeta = null;
+    if (selectedFile) {
+      try {
+        fileMeta = await nyaySetuDataService.uploadDocumentFile(selectedFile, caseNumTrimmed || 'general');
+      } catch (uploadErr) {
+        console.warn('File upload fallback note:', uploadErr?.message);
+      }
+    }
+
+    const savedDoc = await nyaySetuDataService.shareDocument({
       id: `doc-${Date.now()}`,
       title: newDocTitle.trim(),
+      documentTitle: newDocTitle.trim(),
       category: newDocCategory || 'Case Documents',
-      size: newDocFileName ? (newDocType === 'pdf' ? '2.4 MB' : '1.1 MB') : newDocType === 'pdf' ? '2.1 MB' : '950 KB',
-      caseNumber: newDocCaseNumber?.trim() || undefined,
-      type: newDocType || 'pdf',
+      size: fileMeta?.fileSize || (newDocFileName ? (newDocType === 'pdf' ? '2.4 MB' : '1.1 MB') : newDocType === 'pdf' ? '2.1 MB' : '950 KB'),
+      fileName: fileMeta?.fileName || newDocFileName || undefined,
+      caseNumber: matchedCase?.caseNumber || caseNumTrimmed || undefined,
+      caseId: matchedCase?.id || matchedCase?.internalCaseId || caseNumTrimmed || '',
+      type: fileMeta?.fileType || newDocType || 'pdf',
+      fileUrl: fileMeta?.fileUrl || '',
+      fileURL: fileMeta?.fileUrl || '',
+      storagePath: fileMeta?.storagePath || '',
+      rawFile: selectedFile || undefined,
+      uploadedByUserId: advocateUid,
+      uploadedByRole: 'advocate',
+      ownerId: advocateUid,
+      advocateId: advocateUid,
+      advocateUid,
+      sharedWithAdvocateId: advocateUid,
+      advocateEmail,
+      advocateName,
+      clientId: matchedCase?.clientUid || matchedCase?.clientId || '',
+      clientUid: matchedCase?.clientUid || matchedCase?.clientId || '',
+      clientEmail: matchedCase?.clientEmail || '',
+      clientName: matchedCase?.clientName || matchedCase?.client || '',
+      citizenId: matchedCase?.citizenId || matchedCase?.citizenUid || '',
+      sharedBy: 'advocate',
+      isSharedWithClient: Boolean(matchedCase),
+      status: 'Reviewed',
       encrypted: true,
       date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      court: newDocCourt || 'High Court of Judicature at Bombay',
-      checksum: Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
+      court: newDocCourt || matchedCase?.court || 'Court of Record',
       description: newDocDescription?.trim() || `${newDocTitle.trim()} uploaded and secured in Encrypted Legal Vault.`,
-    };
+    });
 
-    setDocumentsList((prev) => [newDoc, ...prev]);
+    setDocumentsList((prev) => [savedDoc, ...prev.filter((d) => d.id !== savedDoc.id)]);
     setShowUploadDocModal(false);
     setNewDocTitle('');
     setNewDocCategory('Case Documents');
-    setNewDocCaseNumber('CS/1402/2023');
+    setNewDocCaseNumber('');
     setNewDocFileName('');
     setNewDocDescription('');
     setNewDocType('pdf');
     setIsDocCategoryDropdownOpen(false);
-    showToast(`🔒 "${newDoc.title}" encrypted with AES-256 and added to Vault!`);
+    if (docFileInputRef.current) docFileInputRef.current.value = '';
+    showToast(`🔒 "${savedDoc.title}" encrypted with AES-256 and saved to Vault!`);
   };
 
   const handleRoleSwitch = async (newRole) => {
@@ -2232,20 +2491,39 @@ High Court of Judicature at Bombay`;
     }
   };
 
-  const handleDeleteDocument = (docId, docTitle) => {
-    setDocumentsList((prev) => prev.filter((d) => d.id !== docId));
-    setActiveDocMenuId(null);
-    if (selectedDocForPreview?.id === docId) {
-      setSelectedDocForPreview(null);
+  const handleDeleteDocument = async (docId, docTitle) => {
+    try {
+      await nyaySetuDataService.deleteDocument(docId, {
+        role: selectedPersona || 'advocate',
+        userId: user?.uid || user?.id || '',
+        userEmail: user?.email || '',
+        userName: user?.name || '',
+      });
+      setDocumentsList((prev) => prev.filter((d) => d.id !== docId));
+      setActiveDocMenuId(null);
+      if (selectedDocForPreview?.id === docId) {
+        setSelectedDocForPreview(null);
+      }
+      showToast(`🗑️ "${docTitle}" removed from Vault.`);
+    } catch (err) {
+      showToast(`⚠️ ${err?.message || 'Unable to delete document.'}`);
     }
-    showToast(`🗑️ "${docTitle}" removed from Vault.`);
   };
 
   const handleDownloadDocument = async (doc) => {
     setActiveDocMenuId(null);
-    const success = await nyaySetuDataService.downloadDocumentFile(doc);
-    if (success) {
-      showToast(`⬇️ "${doc.title}" downloaded successfully!`);
+    try {
+      const success = await nyaySetuDataService.downloadDocumentFile(doc, {
+        role: selectedPersona || 'advocate',
+        userId: user?.uid || user?.id || '',
+        userEmail: user?.email || '',
+        userName: user?.name || '',
+      });
+      if (success) {
+        showToast(`⬇️ "${doc.title}" downloaded successfully!`);
+      }
+    } catch (err) {
+      showToast(`⚠️ ${err?.message || 'Unauthorized document access.'}`);
     }
   };
 
@@ -2290,22 +2568,47 @@ Advocate for the Complainant`;
     showToast('✨ AI Legal Notice Draft generated successfully!');
   };
 
-  const handleSaveDraftToVault = () => {
+  const handleSaveDraftToVault = async () => {
     if (!draftGeneratedNotice) return;
-    const newDoc = {
+    const advocateUid = String(user?.uid || user?.id || '').trim();
+    const advocateEmail = String(user?.email || '').toLowerCase().trim();
+    const advocateName = user?.name || displayUser?.name || 'Advocate';
+    const matchedCase = casesList[0] || null;
+    const savedNoticeDoc = await nyaySetuDataService.shareDocument({
       id: `doc-${Date.now()}`,
       title: `Statutory 15-Day Demand Notice - ${draftRecipientName}`,
+      documentTitle: `Statutory 15-Day Demand Notice - ${draftRecipientName}`,
       category: 'Legal Notices',
       size: '240 KB',
-      caseNumber: 'CC/318/2023',
+      caseId: matchedCase?.id || matchedCase?.internalCaseId || '',
+      caseNumber: matchedCase?.caseNumber || '',
       type: 'pdf',
       encrypted: true,
+      uploadedByUserId: advocateUid,
+      uploadedByRole: 'advocate',
+      ownerId: advocateUid,
+      advocateId: advocateUid,
+      advocateUid,
+      sharedWithAdvocateId: advocateUid,
+      advocateEmail,
+      advocateName,
+      clientId: matchedCase?.clientUid || matchedCase?.clientId || '',
+      clientUid: matchedCase?.clientUid || matchedCase?.clientId || '',
+      clientEmail: matchedCase?.clientEmail || '',
+      clientName: matchedCase?.clientName || matchedCase?.client || draftSenderName || '',
+      citizenId: matchedCase?.citizenId || matchedCase?.citizenUid || '',
+      sharedBy: 'advocate',
+      isSharedWithClient: false,
+      isConfidential: true,
+      isLegalNotice: true,
+      sharingStatus: 'Not Shared',
+      noticeStatus: 'draft',
+      status: 'Not Shared',
       date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      court: 'Metropolitan Magistrate Court, Esplanade',
-      checksum: Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
+      court: matchedCase?.court || 'Court of Record',
       description: `Drafted Legal Notice u/s 138 NI Act for INR ${draftAmount} addressed to ${draftRecipientName}.`,
-    };
-    setDocumentsList((prev) => [newDoc, ...prev]);
+    });
+    setDocumentsList((prev) => [savedNoticeDoc, ...prev.filter((d) => d.id !== savedNoticeDoc.id)]);
     showToast(`📁 Notice saved directly into Encrypted Legal Vault!`);
   };
 
@@ -2423,17 +2726,6 @@ Advocate for the Complainant`;
         <div className="advocate-messages-top-header">
           <div className="advocate-messages-top-left">
             <div className="advocate-messages-title-row">
-              <button
-                type="button"
-                className="advocate-messages-back-btn"
-                onClick={() => {
-                  setSelectedMenu('dashboard');
-                  navigate('/dashboard');
-                }}
-              >
-                <ArrowLeft size={15} />
-                <span>Dashboard</span>
-              </button>
               <h2 className="advocate-messages-heading">
                 <MessageSquare size={22} color="#D4AF37" className="advocate-messages-heading-icon" />
                 <span>{currentLocale === 'mr' ? 'पक्षकार संभाषण व संदेश' : currentLocale === 'hi' ? 'मुवक्किल संवाद एवं संदेश' : 'Client Communications'}</span>
@@ -2672,10 +2964,10 @@ Advocate for the Complainant`;
                     <div className="advocate-chat-empty-state">
                       <MessageSquare size={44} color="#CBD5E1" style={{ margin: '0 auto 10px' }} />
                       <h4 style={{ margin: '0 0 4px 0', color: '#0A192F', fontSize: '15px', fontWeight: 700 }}>
-                        Direct Counsel Channel with {activeChatPartner.clientName}
+                        No messages yet. Start your conversation.
                       </h4>
                       <p style={{ margin: 0, fontSize: '12px', color: '#64748B' }}>
-                        Regarding Case <strong>{activeChatPartner.caseNumber}</strong>. Type your reply below to communicate in real-time.
+                        Direct Counsel Channel with {activeChatPartner.clientName} regarding Case <strong>{activeChatPartner.caseNumber}</strong>.
                       </p>
                     </div>
                   ) : (
@@ -3692,7 +3984,27 @@ Advocate for the Complainant`;
                                 </div>
                               </>
                             )}
-                            {doc.status && (
+                            {(doc.isLegalNotice || doc.category?.includes('Notice')) ? (
+                              <>
+                                <span className="vault-meta-dot">•</span>
+                                {(() => {
+                                  const sStatus = nyaySetuDataService.getNoticeSharingStatus(doc);
+                                  const badgeColors = sStatus === 'Delivered'
+                                    ? { bg: '#DBEAFE', color: '#1D4ED8' }
+                                    : sStatus === 'Shared'
+                                    ? { bg: '#DCFCE7', color: '#15803D' }
+                                    : { bg: '#FEF3C7', color: '#B45309' };
+                                  return (
+                                    <span
+                                      className="vault-doc-status-badge"
+                                      style={{ background: badgeColors.bg, color: badgeColors.color, fontWeight: 700 }}
+                                    >
+                                      {sStatus}
+                                    </span>
+                                  );
+                                })()}
+                              </>
+                            ) : doc.status && (
                               <>
                                 <span className="vault-meta-dot">•</span>
                                 <span className={`vault-doc-status-badge ${doc.status === 'Reviewed' ? 'reviewed' : doc.status === 'Correction Required' ? 'correction' : 'pending'}`}>
@@ -3706,6 +4018,29 @@ Advocate for the Complainant`;
 
                       {/* Document 3-Dots Action Menu */}
                       <div className="vault-doc-actions">
+                        {(doc.isLegalNotice || doc.category?.includes('Notice')) && !nyaySetuDataService.isNoticeSharedWithClient(doc) && (
+                          <button
+                            type="button"
+                            className="client-btn-primary"
+                            style={{
+                              padding: '6px 11px',
+                              fontSize: '0.78rem',
+                              background: '#059669',
+                              borderColor: '#059669',
+                              color: '#FFFFFF',
+                              marginRight: '8px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSendNoticeToClient(doc);
+                            }}
+                          >
+                            <Send size={13} /> Share with Client
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="vault-doc-menu-btn"
@@ -4030,10 +4365,21 @@ Advocate for the Complainant`;
                           className="schedule-consultation-select"
                           value={bookAdvocate}
                           onChange={(e) => setBookAdvocate(e.target.value)}
+                          required
                         >
-                          <option value="Adv. Rajeshwar Rao">Adv. Rajeshwar Rao (High Court Bombay • ₹2,500)</option>
-                          <option value="Adv. Meenakshi Sundaram">Adv. Meenakshi Sundaram (Supreme Court of India • ₹4,000)</option>
-                          <option value="Adv. M. K. Kothari & Co.">Adv. M. K. Kothari & Co. (Commercial Mediation • ₹3,500)</option>
+                          {consultationAdvocatesList.length === 0 ? (
+                            <option value="">No registered advocates available</option>
+                          ) : (
+                            consultationAdvocatesList.map((adv) => {
+                              const optValue = adv.uid || adv.id || adv.name;
+                              const subInfo = [adv.court || adv.specialization || 'Verified Counsel', adv.fee].filter(Boolean).join(' • ');
+                              return (
+                                <option key={optValue} value={optValue}>
+                                  {adv.name}{subInfo ? ` (${subInfo})` : ''}
+                                </option>
+                              );
+                            })
+                          )}
                         </select>
                       </div>
                     </div>
@@ -4206,57 +4552,149 @@ Advocate for the Complainant`;
                 /* CONSULTATION HISTORY SECTION                              */
                 /* ========================================================= */
                 <div className="consultation-cards-list">
-                  {consultationHistoryList.map((hist) => (
-                    <div key={hist.id} className="consultation-card">
-                      <div className="consultation-badge-row">
-                        <span className="consultation-type-badge">
-                          {hist.type?.includes('Person') ? (
-                            <Scale size={12} color="#0A192F" />
-                          ) : (
-                            <Phone size={12} color="#0A192F" />
-                          )}
-                          {hist.type}
-                        </span>
-                        <span className="consultation-status-badge completed">
-                          {hist.status}
-                        </span>
-                      </div>
-
-                      <h3 className="consultation-advocate-name">{hist.advocateName}</h3>
-
-                      <div className="consultation-datetime-row">
-                        <CalendarIcon size={14} color="#B45309" />
-                        <span>{hist.dateTime} • {hist.duration}</span>
-                      </div>
-
-                      <p className="consultation-desc">{hist.description}</p>
-
-                      <div className="consultation-divider" />
-
-                      <div className="consultation-footer-row">
-                        <span className="consultation-fee">{hist.fee}</span>
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <button
-                            type="button"
-                            className="consultation-join-btn"
-                            style={{ background: '#F8FAFC', color: '#0A192F', border: '1px solid #CBD5E1' }}
-                            onClick={() => showToast(`📄 Invoice for ${hist.amount} downloaded successfully.`)}
-                          >
-                            <Download size={13} />
-                            <span>Invoice</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="consultation-join-btn"
-                            onClick={() => showToast(`📝 Session Notes: "${hist.notes}"`)}
-                          >
-                            <FileText size={13} color="#D4AF37" />
-                            <span>View Notes</span>
-                          </button>
-                        </div>
-                      </div>
+                  {consultationsError ? (
+                    <div className="consultation-empty-card">
+                      <AlertCircle size={40} color="#DC2626" style={{ margin: '0 auto 12px' }} />
+                      <h3 style={{ fontSize: '17px', fontWeight: 700, color: '#0A192F', margin: '0 0 6px 0' }}>
+                        Unable to Load Consultation History
+                      </h3>
+                      <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '420px', margin: '0 auto 16px' }}>
+                        {consultationsError}
+                      </p>
+                      <button
+                        type="button"
+                        className="consultation-empty-btn primary"
+                        onClick={() => refreshConsultationsFromService()}
+                      >
+                        Retry Loading
+                      </button>
                     </div>
-                  ))}
+                  ) : isLoadingConsultations && consultationHistoryList.length === 0 ? (
+                    <div className="consultation-empty-card">
+                      <Clock size={38} color="#D4AF37" style={{ margin: '0 auto 12px' }} />
+                      <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#0A192F', margin: '0 0 6px 0' }}>
+                        Loading Consultation History...
+                      </h3>
+                      <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '380px', margin: '0 auto' }}>
+                        Fetching your processed consultation records from Firebase Firestore.
+                      </p>
+                    </div>
+                  ) : consultationHistoryList.length === 0 ? (
+                    <div className="consultation-empty-card">
+                      <CheckCircle2 size={42} color="#D4AF37" style={{ margin: '0 auto 12px' }} />
+                      <h3 style={{ fontSize: '17px', fontWeight: 700, color: '#0A192F', margin: '0 0 6px 0' }}>
+                        No consultation history available yet.
+                      </h3>
+                      <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '400px', margin: '0 auto 18px' }}>
+                        Approved, rejected, completed, and cancelled consultation requests for your account will appear here.
+                      </p>
+                      <button
+                        type="button"
+                        className="consultation-empty-btn primary"
+                        onClick={() => setSelectedMenu(selectedMenu.startsWith('calendar') ? 'calendar-appointments' : 'consultation-appointments')}
+                      >
+                        View Incoming &amp; All Consultations
+                      </button>
+                    </div>
+                  ) : (
+                    consultationHistoryList.map((hist) => {
+                      const statusLower = String(hist.status || '').toLowerCase();
+                      const statusBadgeClass = statusLower === 'approved'
+                        ? 'approved'
+                        : (statusLower === 'rejected' || statusLower === 'cancelled')
+                        ? 'rejected'
+                        : statusLower.includes('case')
+                        ? 'converted'
+                        : 'completed';
+                      return (
+                        <div
+                          key={hist.id}
+                          className="consultation-card"
+                          onClick={() => setSelectedAppointmentForDetails(hist)}
+                          title="Click to view full consultation record"
+                        >
+                          <div className="consultation-badge-row">
+                            <div className="consultation-type-badge-wrap">
+                              <span className="consultation-type-badge">
+                                {hist.modeCategory === 'Offline' || hist.type?.includes('Person') ? (
+                                  <Scale size={12} color="#0A192F" />
+                                ) : (
+                                  <Phone size={12} color="#0A192F" />
+                                )}
+                                <span>{hist.modeDisplay || hist.type}</span>
+                              </span>
+                              {hist.caseNo && (
+                                <span className="consultation-case-chip">
+                                  Case: {hist.caseNo}
+                                </span>
+                              )}
+                            </div>
+                            <span className={`consultation-status-badge ${statusBadgeClass}`}>
+                              <span className="consultation-status-dot" />
+                              <span>{hist.status}</span>
+                            </span>
+                          </div>
+
+                          <div className="consultation-advocate-row">
+                            <div className="consultation-advocate-avatar" title={hist.clientName}>
+                              {getAdvocateInitials(hist.clientName || 'Client')}
+                            </div>
+                            <div className="consultation-advocate-info">
+                              <div className="consultation-advocate-name-row">
+                                <h3 className="consultation-advocate-name">{hist.clientName || 'Litigant Client'}</h3>
+                              </div>
+                              <div className="consultation-advocate-subtext">
+                                <span className="consultation-enrol-text">{hist.requesterRole || 'Citizen / Client'}</span>
+                                {(hist.clientMobile || hist.clientEmail) && (
+                                  <span className="consultation-court-text">
+                                    • {hist.clientMobile || hist.clientEmail}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="consultation-datetime-row">
+                            <CalendarIcon size={14} color="#B45309" />
+                            <span>{hist.dateTime}{hist.duration ? ` • ${hist.duration}` : ''}</span>
+                          </div>
+
+                          <p className="consultation-desc">{hist.description}</p>
+
+                          <div className="consultation-divider" />
+
+                          <div className="consultation-footer-row">
+                            <span className="consultation-fee">{hist.fee}</span>
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="consultation-join-btn"
+                                style={{ background: '#F8FAFC', color: '#0A192F', border: '1px solid #CBD5E1' }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  showToast(`📄 Summary for ${hist.clientName} (${hist.amount}) downloaded.`);
+                                }}
+                              >
+                                <Download size={13} />
+                                <span>Record</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="consultation-join-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  showToast(`📝 Status (${hist.status}) Notes: "${hist.notes}"`);
+                                }}
+                              >
+                                <FileText size={13} color="#D4AF37" />
+                                <span>View Notes</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               ) : (
                 /* ========================================================= */
@@ -4273,7 +4711,7 @@ Advocate for the Complainant`;
                       <input
                         type="text"
                         className="consultation-search-input"
-                        placeholder="Search by advocate, case, or topic..."
+                        placeholder="Search by client, case, status, or topic..."
                         value={appointmentSearchQuery}
                         onChange={(e) => setAppointmentSearchQuery(e.target.value)}
                       />
@@ -4351,16 +4789,16 @@ Advocate for the Complainant`;
 
                       {/* Mode Filter Pills */}
                       <div className="consultation-type-filter-row">
-                        {['All', 'In-Person Consultation', 'Audio Consultation'].map((mode) => (
+                        {['All', 'Online', 'Offline', 'In-Person Consultation', 'Audio Consultation'].map((mode) => (
                           <button
                             key={mode}
                             type="button"
                             className={`consultation-type-filter-btn ${appointmentFilter === mode ? 'active' : ''}`}
                             onClick={() => setAppointmentFilter(mode)}
                           >
-                            {mode === 'In-Person Consultation' ? (
+                            {mode === 'In-Person Consultation' || mode === 'Offline' ? (
                               <Scale size={13} />
-                            ) : mode === 'Audio Consultation' ? (
+                            ) : mode === 'Audio Consultation' || mode === 'Online' ? (
                               <Phone size={13} />
                             ) : null}
                             <span>{mode === 'All' ? 'All Modes' : mode}</span>
@@ -4469,172 +4907,254 @@ Advocate for the Complainant`;
 
                   {/* Consultation Cards List - Responsive Grid on Desktop */}
                   <div className="consultation-cards-list">
-                    {filteredAppointments.length === 0 ? (
+                    {consultationsError ? (
+                      <div className="consultation-empty-card">
+                        <AlertCircle size={42} color="#DC2626" style={{ margin: '0 auto 12px' }} />
+                        <h3 style={{ fontSize: '17px', fontWeight: 700, color: '#0A192F', margin: '0 0 6px 0' }}>
+                          Unable to Load Consultations
+                        </h3>
+                        <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '400px', margin: '0 auto 18px' }}>
+                          {consultationsError}
+                        </p>
+                        <button
+                          type="button"
+                          className="consultation-empty-btn primary"
+                          onClick={() => refreshConsultationsFromService()}
+                        >
+                          Retry Loading
+                        </button>
+                      </div>
+                    ) : isLoadingConsultations && filteredAppointments.length === 0 ? (
+                      <div className="consultation-empty-card">
+                        <Clock size={40} color="#D4AF37" style={{ margin: '0 auto 12px' }} />
+                        <h3 style={{ fontSize: '17px', fontWeight: 700, color: '#0A192F', margin: '0 0 6px 0' }}>
+                          Loading Consultations...
+                        </h3>
+                        <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '380px', margin: '0 auto' }}>
+                          Fetching consultation requests assigned to your account from Firebase Firestore.
+                        </p>
+                      </div>
+                    ) : filteredAppointments.length === 0 ? (
                       <div className="consultation-empty-card">
                         <CalendarIcon size={44} color="#D4AF37" style={{ margin: '0 auto 12px' }} />
                         <h3 style={{ fontSize: '17px', fontWeight: 700, color: '#0A192F', margin: '0 0 6px 0' }}>
-                          No Consultations Scheduled
+                          {appointmentsList.length === 0 ? 'No Consultations Assigned Yet' : 'No Matching Consultations Found'}
                         </h3>
                         <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '380px', margin: '0 auto 18px' }}>
                           {selectedCalendarDate !== 'All'
                             ? `There are no consultations scheduled for ${new Date(selectedCalendarDate).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}.`
+                            : appointmentsList.length === 0
+                            ? 'New consultation requests booked with you by clients or citizens will appear here in real time.'
                             : 'No consultations match your search or filter.'}
                         </p>
                         <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            className="consultation-empty-btn primary"
-                            onClick={() => {
-                              setSelectedCalendarDate('All');
-                              setAppointmentFilter('All');
-                              setAppointmentSearchQuery('');
-                            }}
-                          >
-                            View All Consultations
-                          </button>
+                          {appointmentsList.length > 0 && (
+                            <button
+                              type="button"
+                              className="consultation-empty-btn primary"
+                              onClick={() => {
+                                setSelectedCalendarDate('All');
+                                setAppointmentFilter('All');
+                                setAppointmentSearchQuery('');
+                              }}
+                            >
+                              View All Consultations
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="consultation-empty-btn gold"
                             onClick={() => setShowBookAppointmentModal(true)}
                           >
-                            + Schedule Consultation
+                            + Book Consultation
                           </button>
                         </div>
                       </div>
                     ) : (
-                      filteredAppointments.map((app) => (
-                        <div
-                          key={app.id}
-                          className="consultation-card"
-                          onClick={() => setSelectedAppointmentForDetails(app)}
-                          title="Click to view detailed appointment information"
-                        >
-                          {/* Top Badges Row */}
-                          <div className="consultation-badge-row">
-                            <div className="consultation-type-badge-wrap">
-                              <span className="consultation-type-badge">
-                                {app.type?.includes('Person') ? (
-                                  <Scale size={13} strokeWidth={2.2} />
-                                ) : (
-                                  <Phone size={13} strokeWidth={2.2} />
-                                )}
-                                <span>{app.type?.includes('Person') ? t('inPersonConsultation', 'In-Person Consultation') : t('audioConsultation', 'Audio Consultation')}</span>
-                              </span>
-                              {app.caseNo && (
-                                <span className="consultation-case-chip">
-                                  {t('caseNumberLabel', 'Case:')} {app.caseNo}
+                      filteredAppointments.map((app) => {
+                        const statusLower = String(app.status || '').toLowerCase();
+                        const statusBadgeClass = statusLower === 'pending'
+                          ? 'pending'
+                          : statusLower === 'approved'
+                          ? 'approved'
+                          : (statusLower === 'rejected' || statusLower === 'cancelled')
+                          ? 'rejected'
+                          : statusLower.includes('case')
+                          ? 'converted'
+                          : 'completed';
+                        return (
+                          <div
+                            key={app.id}
+                            className="consultation-card"
+                            onClick={() => setSelectedAppointmentForDetails(app)}
+                            title="Click to view detailed consultation information"
+                          >
+                            {/* Top Badges Row */}
+                            <div className="consultation-badge-row">
+                              <div className="consultation-type-badge-wrap">
+                                <span className="consultation-type-badge">
+                                  {app.modeCategory === 'Offline' || app.type?.includes('Person') ? (
+                                    <Scale size={13} strokeWidth={2.2} />
+                                  ) : (
+                                    <Phone size={13} strokeWidth={2.2} />
+                                  )}
+                                  <span>{app.modeDisplay || (app.type?.includes('Person') ? 'Offline • In-Person Consultation' : 'Online • Audio Consultation')}</span>
                                 </span>
-                              )}
-                            </div>
-                            <span className={`consultation-status-badge ${app.status?.toLowerCase() === 'completed' ? 'completed' : ''}`}>
-                              <span className="consultation-status-dot" />
-                              <span>{app.status === 'Scheduled' ? t('scheduled', 'Scheduled') : app.status === 'Completed' ? t('completed', 'Completed') : app.status}</span>
-                            </span>
-                          </div>
-
-                          {/* Advocate Profile Row */}
-                          <div className="consultation-advocate-row">
-                            <div className="consultation-advocate-avatar" title={app.advocateName}>
-                              {getAdvocateInitials(app.advocateName)}
-                            </div>
-                            <div className="consultation-advocate-info">
-                              <div className="consultation-advocate-name-row">
-                                <h3 className="consultation-advocate-name">{app.advocateName}</h3>
-                                <span className="consultation-verified-badge" title="Bar Council Verified Advocate">
-                                  <ShieldCheck size={14} color="#D4AF37" strokeWidth={2.4} />
-                                </span>
-                              </div>
-                              <div className="consultation-advocate-subtext">
-                                <span className="consultation-enrol-text">{app.enrolment || 'MAH/4829/2012'}</span>
-                                {app.court && (
-                                  <span className="consultation-court-text" title={app.court}>
-                                    • {app.court}
+                                {app.caseNo && (
+                                  <span className="consultation-case-chip">
+                                    {t('caseNumberLabel', 'Case:')} {app.caseNo}
                                   </span>
                                 )}
                               </div>
+                              <span className={`consultation-status-badge ${statusBadgeClass}`}>
+                                <span className="consultation-status-dot" />
+                                <span>{app.status}</span>
+                              </span>
+                            </div>
+
+                            {/* Citizen / Client Profile Row */}
+                            <div className="consultation-advocate-row">
+                              <div className="consultation-advocate-avatar" title={app.clientName || app.advocateName}>
+                                {getAdvocateInitials(app.clientName || app.advocateName || 'Client')}
+                              </div>
+                              <div className="consultation-advocate-info">
+                                <div className="consultation-advocate-name-row">
+                                  <h3 className="consultation-advocate-name">{app.clientName || 'Litigant Client'}</h3>
+                                  <span className="consultation-verified-badge" title="Verified Client / Citizen Request">
+                                    <ShieldCheck size={14} color="#D4AF37" strokeWidth={2.4} />
+                                  </span>
+                                </div>
+                                <div className="consultation-advocate-subtext">
+                                  <span className="consultation-enrol-text">{app.requesterRole || 'Client'}</span>
+                                  {(app.clientMobile || app.clientEmail) && (
+                                    <span className="consultation-court-text" title={app.clientEmail || app.clientMobile}>
+                                      • {app.clientMobile || app.clientEmail}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Scheduled Date & Time Slot Box */}
+                            <div className="consultation-datetime-box">
+                              <div className="consultation-datetime-left">
+                                <CalendarIcon size={15} color="#D4AF37" strokeWidth={2.2} />
+                                <span className="consultation-datetime-text">{app.dateTime}</span>
+                              </div>
+                              <span className="consultation-duration-chip">
+                                <Clock size={12} strokeWidth={2.2} />
+                                <span>{app.duration || '45 Mins'}</span>
+                              </span>
+                            </div>
+
+                            {/* Subject / Description */}
+                            <p className="consultation-desc">{app.description}</p>
+
+                            {/* Card Divider */}
+                            <div className="consultation-card-divider" />
+
+                            {/* Footer Row (Fee and Action Buttons) */}
+                            <div className="consultation-footer-row">
+                              <div className="consultation-fee-badge-wrap">
+                                <span className="consultation-fee">{app.fee}</span>
+                              </div>
+
+                              <div className="consultation-card-actions">
+                                <button
+                                  type="button"
+                                  className="consultation-details-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedAppointmentForDetails(app);
+                                  }}
+                                  title="View Full Appointment Details"
+                                >
+                                  <span>{t('detailsBtn', 'Details')}</span>
+                                </button>
+
+                                {statusLower === 'pending' ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleRejectIncomingConsultation(app.id);
+                                      }}
+                                      style={{
+                                        background: '#FEF2F2',
+                                        border: '1px solid #FECACA',
+                                        color: '#B91C1C',
+                                        borderRadius: '6px',
+                                        padding: '6px 12px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer'
+                                      }}
+                                    >
+                                      Reject
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="consultation-join-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleAcceptIncomingConsultation(app.id);
+                                      }}
+                                    >
+                                      <Check size={14} color="#FFFFFF" strokeWidth={2.4} />
+                                      <span>Accept</span>
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      style={{
+                                        background: '#0A192F',
+                                        border: '1px solid #D4AF37',
+                                        color: '#F3E5AB',
+                                        borderRadius: '6px',
+                                        padding: '6px 10px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '4px'
+                                      }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSelectedConsultationForNewCase(app);
+                                        setSelectedMenu('add-case');
+                                        navigate('/add-case');
+                                      }}
+                                      title="Create Court Case from this Consultation"
+                                    >
+                                      <Briefcase size={12} color="#D4AF37" />
+                                      <span>Create Case</span>
+                                    </button>
+
+                                    {statusLower === 'approved' && (
+                                      <button
+                                        type="button"
+                                        className="consultation-join-btn"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleJoinConsultationRoom(app);
+                                        }}
+                                        aria-label={`Join Room for ${app.clientName || app.advocateName}`}
+                                      >
+                                        <Phone size={14} color="#FFFFFF" strokeWidth={2.2} />
+                                        <span>{t('joinRoom', 'Join Room')}</span>
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
                             </div>
                           </div>
-
-                          {/* Scheduled Date & Time Box */}
-                          <div className="consultation-datetime-box">
-                            <div className="consultation-datetime-left">
-                              <CalendarIcon size={15} color="#D4AF37" strokeWidth={2.2} />
-                              <span className="consultation-datetime-text">{app.dateTime}</span>
-                            </div>
-                            <span className="consultation-duration-chip">
-                              <Clock size={12} strokeWidth={2.2} />
-                              <span>45 Mins</span>
-                            </span>
-                          </div>
-
-                          {/* Description */}
-                          <p className="consultation-desc">{app.description}</p>
-
-                          {/* Card Divider */}
-                          <div className="consultation-card-divider" />
-
-                          {/* Footer Row (Fee and Action Buttons) */}
-                          <div className="consultation-footer-row">
-                            <div className="consultation-fee-badge-wrap">
-                              <span className="consultation-fee">{app.fee}</span>
-                            </div>
-
-                            <div className="consultation-card-actions">
-                              <button
-                                type="button"
-                                className="consultation-details-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedAppointmentForDetails(app);
-                                }}
-                                title="View Full Appointment Details"
-                              >
-                                <span>{t('detailsBtn', 'Details')}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                style={{
-                                  background: '#0A192F',
-                                  border: '1px solid #D4AF37',
-                                  color: '#F3E5AB',
-                                  borderRadius: '6px',
-                                  padding: '6px 10px',
-                                  fontSize: '0.78rem',
-                                  fontWeight: 700,
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '4px'
-                                }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedConsultationForNewCase(app);
-                                  setSelectedMenu('add-case');
-                                  navigate('/add-case');
-                                }}
-                                title="Create Court Case from this Consultation"
-                              >
-                                <Briefcase size={12} color="#D4AF37" />
-                                <span>Create Case</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                className="consultation-join-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleJoinConsultationRoom(app);
-                                }}
-                                aria-label={`Join Room for ${app.advocateName}`}
-                              >
-                                <Phone size={14} color="#FFFFFF" strokeWidth={2.2} />
-                                <span>{t('joinRoom', 'Join Room')}</span>
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -4696,14 +5216,18 @@ Advocate for the Complainant`;
                   }}>
                     <div>
                       <div style={{ fontSize: '16px', fontWeight: 700, color: '#0A192F' }}>
-                        {selectedAppointmentForDetails.advocateName}
+                        {selectedAppointmentForDetails.clientName || selectedAppointmentForDetails.advocateName}
                       </div>
                       <div style={{ fontSize: '12.5px', color: '#64748B', marginTop: '2px' }}>
-                        {selectedAppointmentForDetails.court || 'High Court of Judicature at Bombay'}
+                        Counsel: {selectedAppointmentForDetails.advocateName}
+                        {selectedAppointmentForDetails.court ? ` • ${selectedAppointmentForDetails.court}` : ''}
                       </div>
-                      {selectedAppointmentForDetails.enrolment && (
+                      {(selectedAppointmentForDetails.clientEmail || selectedAppointmentForDetails.clientMobile || selectedAppointmentForDetails.enrolment) && (
                         <div style={{ fontSize: '11.5px', color: '#1B3B6F', fontWeight: 600, marginTop: '2px' }}>
-                          Bar Enrolment: {selectedAppointmentForDetails.enrolment}
+                          {[
+                            selectedAppointmentForDetails.clientMobile || selectedAppointmentForDetails.clientEmail,
+                            selectedAppointmentForDetails.enrolment ? `Bar: ${selectedAppointmentForDetails.enrolment}` : ''
+                          ].filter(Boolean).join(' • ')}
                         </div>
                       )}
                     </div>
@@ -4893,10 +5417,21 @@ Advocate for the Complainant`;
                         className="schedule-consultation-select"
                         value={bookAdvocate}
                         onChange={(e) => setBookAdvocate(e.target.value)}
+                        required
                       >
-                        <option value="Adv. Rajeshwar Rao">Adv. Rajeshwar Rao (High Court Bombay • ₹2,500)</option>
-                        <option value="Adv. Meenakshi Sundaram">Adv. Meenakshi Sundaram (Supreme Court of India • ₹4,000)</option>
-                        <option value="Adv. M. K. Kothari & Co.">Adv. M. K. Kothari & Co. (Commercial Mediation • ₹3,500)</option>
+                        {consultationAdvocatesList.length === 0 ? (
+                          <option value="">No registered advocates available</option>
+                        ) : (
+                          consultationAdvocatesList.map((adv) => {
+                            const optValue = adv.uid || adv.id || adv.name;
+                            const subInfo = [adv.court || adv.specialization || 'Verified Counsel', adv.fee].filter(Boolean).join(' • ');
+                            return (
+                              <option key={optValue} value={optValue}>
+                                {adv.name}{subInfo ? ` (${subInfo})` : ''}
+                              </option>
+                            );
+                          })
+                        )}
                       </select>
                     </div>
 
@@ -6098,15 +6633,22 @@ Advocate for the Complainant`;
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                       {noticesHistory.map((notice) => {
-                        const isSent = notice.noticeStatus === 'sent_to_client';
+                        const sStatus = nyaySetuDataService.getNoticeSharingStatus(notice);
+                        const isShared = sStatus === 'Shared' || sStatus === 'Delivered';
+                        const isDelivered = sStatus === 'Delivered';
+                        const badgeStyles = isDelivered
+                          ? { bg: '#DBEAFE', color: '#1D4ED8', border: '#BFDBFE', cardBg: '#EFF6FF' }
+                          : isShared
+                          ? { bg: '#DCFCE7', color: '#15803D', border: '#BBF7D0', cardBg: '#F0FDF4' }
+                          : { bg: '#FEF08A', color: '#854D0E', border: '#FEF08A', cardBg: '#FEFCE8' };
                         return (
                           <div
                             key={notice.id}
                             style={{
-                              border: isSent ? '1px solid #BBF7D0' : '1px solid #FEF08A',
+                              border: `1px solid ${badgeStyles.border}`,
                               borderRadius: '12px',
                               padding: '18px',
-                              background: isSent ? '#F0FDF4' : '#FEFCE8',
+                              background: badgeStyles.cardBg,
                               display: 'flex',
                               justifyContent: 'space-between',
                               alignItems: 'center',
@@ -6119,7 +6661,7 @@ Advocate for the Complainant`;
                                 width: '44px',
                                 height: '44px',
                                 borderRadius: '10px',
-                                background: isSent ? '#15803D' : '#854D0E',
+                                background: isDelivered ? '#1D4ED8' : isShared ? '#15803D' : '#854D0E',
                                 color: '#FFFFFF',
                                 display: 'flex',
                                 alignItems: 'center',
@@ -6136,22 +6678,23 @@ Advocate for the Complainant`;
                                   <span style={{
                                     fontSize: '0.74rem',
                                     fontWeight: '700',
-                                    background: isSent ? '#DCFCE7' : '#FEF08A',
-                                    color: isSent ? '#15803D' : '#854D0E',
+                                    background: badgeStyles.bg,
+                                    color: badgeStyles.color,
                                     padding: '3px 9px',
                                     borderRadius: '12px',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: '4px',
                                   }}>
-                                    {isSent ? `● ${noticeStrings.sentToClientBadge}` : `🟡 ${noticeStrings.underReviewBadge}`}
+                                    ● {sStatus}
                                   </span>
                                 </div>
                                 <div style={{ fontSize: '0.84rem', color: '#334155', marginTop: '4px' }}>
                                   <strong>Ref:</strong> {notice.refNo} • <strong>Date:</strong> {notice.date} • <strong>Category:</strong> {notice.category || notice.noticeClassification}
                                 </div>
                                 <div style={{ fontSize: '0.82rem', color: '#64748B', marginTop: '2px' }}>
-                                  Client: <strong>{notice.clientName}</strong> ({notice.clientPhone || 'No Phone'}) • Case: <strong>{notice.caseNumber || 'Pre-Litigation'}</strong> • Demand: <strong>{notice.claimAmount || '₹5,00,000'}</strong> ({notice.statutoryCurePeriod || '15 Days'})
+                                  Client: <strong>{notice.clientName}</strong> ({notice.clientPhone || notice.clientEmail || 'Verified Client'}) • Case: <strong>{notice.caseNumber || 'Pre-Litigation'}</strong> • Demand: <strong>{notice.claimAmount || '₹5,00,000'}</strong> ({notice.statutoryCurePeriod || '15 Days'})
+                                  {notice.deliveryMethod ? ` • Delivery: ${notice.deliveryMethod}` : ''}
                                 </div>
                               </div>
                             </div>
@@ -6162,6 +6705,15 @@ Advocate for the Complainant`;
                                 className="notice-modal-download-btn"
                                 style={{ padding: '8px 14px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                 onClick={() => {
+                                  if (notice.clientName) setClaimantName(notice.clientName);
+                                  if (notice.clientPhone) setClaimantPhone(notice.clientPhone);
+                                  if (notice.clientAddress) setClaimantAddress(notice.clientAddress);
+                                  if (notice.clientEmail) setClaimantEmail(notice.clientEmail);
+                                  if (notice.opponentName) setOpponentName(notice.opponentName);
+                                  if (notice.opponentAddress) setOpponentAddress(notice.opponentAddress);
+                                  if (notice.factualNarrative) setFactualNarrative(notice.factualNarrative);
+                                  if (notice.claimAmount) setClaimAmount(notice.claimAmount);
+                                  if (notice.category) setNoticeClassification(notice.category);
                                   setLatestGeneratedNotice(notice);
                                   setEditableDraftContent(notice.draftContent || '');
                                   setIsEditingNoticeDraft(false);
@@ -6171,32 +6723,45 @@ Advocate for the Complainant`;
                                 <Eye size={14} /> {noticeStrings.viewDraft}
                               </button>
 
-                              <button
-                                type="button"
-                                className="notice-modal-print-btn"
-                                style={{ padding: '8px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                                onClick={() => {
-                                  setLatestGeneratedNotice(notice);
-                                  setEditableDraftContent(notice.draftContent || '');
-                                  setIsEditingNoticeDraft(true);
-                                  setShowNoticePreviewModal(true);
-                                }}
-                              >
-                                <Edit3 size={14} /> {noticeStrings.editBtn}
-                              </button>
+                              {!isShared && (
+                                <button
+                                  type="button"
+                                  className="notice-modal-print-btn"
+                                  style={{ padding: '8px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                  onClick={() => {
+                                    setLatestGeneratedNotice(notice);
+                                    setEditableDraftContent(notice.draftContent || '');
+                                    setIsEditingNoticeDraft(true);
+                                    setShowNoticePreviewModal(true);
+                                  }}
+                                >
+                                  <Edit3 size={14} /> {noticeStrings.editBtn}
+                                </button>
+                              )}
 
-                              {!isSent && (
+                              {!isShared && (
                                 <button
                                   type="button"
                                   className="client-btn-primary"
                                   style={{ padding: '8px 14px', fontSize: '0.82rem', background: '#059669', borderColor: '#059669', color: '#FFFFFF', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                   onClick={() => handleSendNoticeToClient(notice)}
                                 >
-                                  <Send size={14} /> {noticeStrings.sendToClient}
+                                  <Send size={14} /> Share with Client
                                 </button>
                               )}
 
-                              {!isSent && (
+                              {sStatus === 'Shared' && (
+                                <button
+                                  type="button"
+                                  className="notice-modal-print-btn"
+                                  style={{ padding: '8px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                  onClick={() => handleMarkNoticeDelivered(notice)}
+                                >
+                                  <CheckCircle2 size={14} color="#1D4ED8" /> Confirm Delivery
+                                </button>
+                              )}
+
+                              {!isShared && (
                                 <button
                                   type="button"
                                   style={{ padding: '8px 10px', fontSize: '0.82rem', background: 'transparent', border: '1px solid #FCA5A5', color: '#DC2626', borderRadius: '6px', cursor: 'pointer' }}
@@ -6237,7 +6802,10 @@ Advocate for the Complainant`;
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {documentsList.filter((d) => d.isLegalNotice || d.category?.includes('Notice')).map((notice) => (
+                  {noticesHistory.map((notice) => {
+                    const sStatus = nyaySetuDataService.getNoticeSharingStatus(notice);
+                    const isShared = sStatus === 'Shared' || sStatus === 'Delivered';
+                    return (
                     <div
                       key={notice.id}
                       className="notice-recent-item"
@@ -6251,8 +6819,16 @@ Advocate for the Complainant`;
                             <span style={{ fontWeight: '800', fontSize: '1.02rem', color: '#0A192F' }}>
                               {notice.title}
                             </span>
-                            <span style={{ fontSize: '0.74rem', fontWeight: '750', background: '#ECFDF5', border: '1px solid #86EFAC', color: '#047857', padding: '3px 10px', borderRadius: '20px' }}>
-                              {noticeStrings.savedInVaultBadge}
+                            <span style={{
+                              fontSize: '0.74rem',
+                              fontWeight: '750',
+                              background: sStatus === 'Delivered' ? '#DBEAFE' : isShared ? '#ECFDF5' : '#FEF3C7',
+                              border: `1px solid ${sStatus === 'Delivered' ? '#93C5FD' : isShared ? '#86EFAC' : '#FDE68A'}`,
+                              color: sStatus === 'Delivered' ? '#1D4ED8' : isShared ? '#047857' : '#B45309',
+                              padding: '3px 10px',
+                              borderRadius: '20px'
+                            }}>
+                              ● {sStatus}
                             </span>
                           </div>
                           <div style={{ fontSize: '0.85rem', color: '#334155', marginTop: '5px', fontWeight: 550 }}>
@@ -6270,10 +6846,15 @@ Advocate for the Complainant`;
                           className="notice-modal-download-btn"
                           style={{ padding: '8px 16px', fontSize: '0.85rem', fontWeight: 700, borderRadius: '8px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                           onClick={() => {
+                            if (notice.clientName) setClaimantName(notice.clientName);
+                            if (notice.clientPhone) setClaimantPhone(notice.clientPhone);
+                            if (notice.clientAddress) setClaimantAddress(notice.clientAddress);
+                            if (notice.clientEmail) setClaimantEmail(notice.clientEmail);
                             if (notice.opponentName) setOpponentName(notice.opponentName);
                             if (notice.opponentAddress) setOpponentAddress(notice.opponentAddress);
                             if (notice.factualNarrative) setFactualNarrative(notice.factualNarrative);
-                            if (notice.classification) setNoticeClassification(notice.classification);
+                            if (notice.claimAmount) setClaimAmount(notice.claimAmount);
+                            if (notice.classification || notice.category) setNoticeClassification(notice.classification || notice.category);
                             setLatestGeneratedNotice(notice);
                             setEditableDraftContent(notice.draftContent || '');
                             setIsEditingNoticeDraft(false);
@@ -6282,6 +6863,16 @@ Advocate for the Complainant`;
                         >
                           <Eye size={15} /> {noticeStrings.viewDraftBtn}
                         </button>
+                        {!isShared && (
+                          <button
+                            type="button"
+                            className="client-btn-primary"
+                            style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 700, borderRadius: '8px', background: '#059669', borderColor: '#059669', color: '#FFFFFF', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                            onClick={() => handleSendNoticeToClient(notice)}
+                          >
+                            <Send size={15} /> Share with Client
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="notice-modal-print-btn"
@@ -6295,7 +6886,8 @@ Advocate for the Complainant`;
                         </button>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </div>
             </div>
@@ -6606,51 +7198,69 @@ Advocate for the Complainant`;
                         )}
                       </button>
 
-                      {/* Send to Client Action (After review & approval) */}
-                      {latestGeneratedNotice?.noticeStatus === 'sent_to_client' ? (
-                        <button
-                          type="button"
-                          disabled
-                          style={{
-                            background: '#059669',
-                            color: '#FFFFFF',
-                            border: 'none',
-                            padding: '10px 18px',
-                            borderRadius: '8px',
-                            fontWeight: 700,
-                            fontSize: '0.88rem',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            opacity: 0.9,
-                            cursor: 'default',
-                          }}
-                        >
-                          <CheckCircle2 size={16} /> {noticeStrings.sentToClientBadge}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleSendNoticeToClient(latestGeneratedNotice)}
-                          disabled={isSendingNoticeToClient}
-                          style={{
-                            background: '#D4AF37',
-                            color: '#0A192F',
-                            border: 'none',
-                            padding: '10px 20px',
-                            borderRadius: '8px',
-                            fontWeight: 700,
-                            fontSize: '0.88rem',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            boxShadow: '0 2px 8px rgba(212, 175, 55, 0.35)',
-                          }}
-                        >
-                          <Send size={16} /> {isSendingNoticeToClient ? noticeStrings.sending : noticeStrings.reviewAndSend}
-                        </button>
-                      )}
+                      {/* Share with Client Action (Explicit confirmation popup before making visible to Client) */}
+                      {(() => {
+                        const modalSharingStatus = nyaySetuDataService.getNoticeSharingStatus(latestGeneratedNotice);
+                        if (modalSharingStatus === 'Shared' || modalSharingStatus === 'Delivered') {
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                disabled
+                                style={{
+                                  background: modalSharingStatus === 'Delivered' ? '#1D4ED8' : '#059669',
+                                  color: '#FFFFFF',
+                                  border: 'none',
+                                  padding: '10px 18px',
+                                  borderRadius: '8px',
+                                  fontWeight: 700,
+                                  fontSize: '0.88rem',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  opacity: 0.92,
+                                  cursor: 'default',
+                                }}
+                              >
+                                <CheckCircle2 size={16} /> {modalSharingStatus}
+                              </button>
+                              {modalSharingStatus === 'Shared' && (
+                                <button
+                                  type="button"
+                                  className="notice-modal-print-btn"
+                                  onClick={() => handleMarkNoticeDelivered(latestGeneratedNotice)}
+                                >
+                                  <CheckCircle2 size={15} color="#1D4ED8" />
+                                  <span>Confirm Delivery</span>
+                                </button>
+                              )}
+                            </>
+                          );
+                        }
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => handleSendNoticeToClient(latestGeneratedNotice)}
+                            disabled={isSendingNoticeToClient}
+                            style={{
+                              background: '#059669',
+                              color: '#FFFFFF',
+                              border: 'none',
+                              padding: '10px 20px',
+                              borderRadius: '8px',
+                              fontWeight: 700,
+                              fontSize: '0.88rem',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              boxShadow: '0 2px 8px rgba(5, 150, 105, 0.35)',
+                            }}
+                          >
+                            <Send size={16} /> {isSendingNoticeToClient ? noticeStrings.sending : 'Share with Client'}
+                          </button>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -6686,6 +7296,40 @@ Advocate for the Complainant`;
           /* eCourts Services VIEW (Exact Match to Screenshots 2 & 3)  */
           /* ========================================================= */
           <ECourtsServicesView
+            currentUser={user}
+            casesList={casesList}
+            onOpenCases={() => {
+              setSelectedMenu('cases-my');
+              navigate('/cases');
+            }}
+            onTrackCase={async (record) => {
+              const advocateUid = String(user?.uid || user?.id || '').trim();
+              const advocateEmail = String(user?.email || '').toLowerCase().trim();
+              const advocateName = user?.name || displayUser?.name || 'Advocate';
+              const newCasePayload = {
+                id: `case-${Date.now()}`,
+                internalCaseId: record.caseNumber || `NS-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`,
+                caseNumber: record.caseNumber,
+                cnrNumber: record.cnrNumber || 'PENDING-FILING',
+                matterType: record.acts || 'Court Matter (eCourts Synced)',
+                status: record.status || 'Hearing Scheduled',
+                court: (record.courtName || '').replace(/\n/g, ' '),
+                parties: `${record.petitioner || 'Petitioner'} v. ${record.respondent || 'Respondent'}`,
+                client: record.petitioner || 'Client',
+                opponentName: record.respondent || 'Respondent',
+                filingDate: record.filingDate || '',
+                nextHearingDate: record.nextHearingDate || 'TBD',
+                stage: record.purposeOfHearing || 'Cause List Synced',
+                acts: record.acts || '',
+                advocateId: advocateUid,
+                advocateUid,
+                advocateEmail,
+                advocate: advocateName,
+                advocateName,
+              };
+              const saved = await nyaySetuDataService.saveCase(newCasePayload);
+              setCasesList((prev) => [saved || newCasePayload, ...prev.filter((c) => c.caseNumber !== newCasePayload.caseNumber)]);
+            }}
             onBackToDashboard={() => {
               setSelectedMenu('dashboard');
               navigate('/dashboard');
@@ -8343,17 +8987,18 @@ Advocate for the Complainant`;
                 <label className="doc-form-label">Associated Case Number (Optional)</label>
                 <input
                   type="text"
-                  placeholder="e.g. CS/1402/2023, CC/318/2023, or CRA/892/2024"
+                  placeholder={casesList.length > 0 ? `e.g. ${casesList[0].caseNumber}` : 'Select or enter case number'}
                   value={newDocCaseNumber}
                   onChange={(e) => setNewDocCaseNumber(e.target.value)}
                   className="doc-form-input"
                   list="existing-cases-list"
                 />
                 <datalist id="existing-cases-list">
-                  <option value="CS/1402/2023" />
-                  <option value="CC/318/2023" />
-                  <option value="CRA/892/2024" />
-                  <option value="RERA/EXEC/449/2022" />
+                  {casesList.map((c) => (
+                    <option key={c.id || c.caseNumber} value={c.caseNumber}>
+                      {c.caseNumber}{c.client ? ` - ${c.client}` : ''}
+                    </option>
+                  ))}
                 </datalist>
               </div>
 
@@ -8633,7 +9278,7 @@ Advocate for the Complainant`;
               </button>
             </div>
 
-            <div style={{ display: 'flex', gap: '12px', marginTop: '20px' }}>
+            <div style={{ display: 'flex', gap: '12px', marginTop: '20px', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 onClick={() => setSelectedDocForPreview(null)}
@@ -8651,6 +9296,30 @@ Advocate for the Complainant`;
               >
                 Close
               </button>
+              {(selectedDocForPreview.isLegalNotice || selectedDocForPreview.category?.includes('Notice')) && !nyaySetuDataService.isNoticeSharedWithClient(selectedDocForPreview) && (
+                <button
+                  type="button"
+                  onClick={() => handleSendNoticeToClient(selectedDocForPreview)}
+                  style={{
+                    flex: 1,
+                    padding: '11px 16px',
+                    borderRadius: '12px',
+                    border: 'none',
+                    background: '#059669',
+                    color: '#FFFFFF',
+                    fontWeight: 700,
+                    fontSize: '13.5px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <Send size={15} />
+                  <span>Share with Client</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -8675,6 +9344,105 @@ Advocate for the Complainant`;
               >
                 <Download size={15} color="#D4AF37" />
                 <span>Download</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* SHARE WITH CLIENT CONFIRMATION MODAL (LEGAL NOTICE)       */}
+      {/* ========================================================= */}
+      {shareNoticeConfirmTarget && (
+        <div
+          className="doc-modal-backdrop"
+          style={{ zIndex: 9999 }}
+          onClick={() => !isSendingNoticeToClient && setShareNoticeConfirmTarget(null)}
+        >
+          <div
+            className="doc-modal-card"
+            style={{ maxWidth: '480px', padding: '24px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
+              <div style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '12px',
+                background: 'rgba(5, 150, 105, 0.12)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}>
+                <Send size={20} color="#059669" />
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#0A192F' }}>
+                  Share Legal Notice with Client
+                </h3>
+                <span style={{ fontSize: '12px', color: '#64748B' }}>
+                  Ref: {shareNoticeConfirmTarget.refNo || shareNoticeConfirmTarget.id}
+                </span>
+              </div>
+            </div>
+
+            <p style={{ margin: '0 0 14px 0', fontSize: '14.5px', fontWeight: 600, color: '#1E293B', lineHeight: 1.5 }}>
+              Are you sure you want to share this Legal Notice with the selected Client?
+            </p>
+
+            <div style={{
+              background: '#F8FAFC',
+              border: '1px solid #E2E8F0',
+              borderRadius: '10px',
+              padding: '12px 14px',
+              marginBottom: '18px',
+              fontSize: '13px',
+              color: '#334155',
+              lineHeight: 1.6,
+            }}>
+              <div><strong>Notice:</strong> {shareNoticeConfirmTarget.title}</div>
+              <div><strong>Client:</strong> {shareNoticeConfirmTarget.clientName} {shareNoticeConfirmTarget.clientEmail ? `(${shareNoticeConfirmTarget.clientEmail})` : ''}</div>
+              <div><strong>Current Status:</strong> {nyaySetuDataService.getNoticeSharingStatus(shareNoticeConfirmTarget)} → <strong>Shared</strong></div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                disabled={isSendingNoticeToClient}
+                onClick={() => setShareNoticeConfirmTarget(null)}
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: '10px',
+                  border: '1.5px solid #CBD5E1',
+                  background: '#FFFFFF',
+                  color: '#475569',
+                  fontWeight: 700,
+                  fontSize: '13.5px',
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSendingNoticeToClient}
+                onClick={handleConfirmShareNoticeWithClient}
+                style={{
+                  padding: '10px 20px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  background: '#059669',
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  fontSize: '13.5px',
+                  cursor: isSendingNoticeToClient ? 'wait' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                }}
+              >
+                <Send size={14} /> {isSendingNoticeToClient ? 'Sharing...' : 'Confirm Share'}
               </button>
             </div>
           </div>
@@ -10217,10 +10985,10 @@ Advocate for the Complainant`;
                 <div className="advocate-chat-empty-state">
                   <MessageSquare size={40} color="#CBD5E1" style={{ margin: '0 auto 10px' }} />
                   <h4 style={{ margin: '0 0 4px 0', color: '#0A192F', fontSize: '15px' }}>
-                    Direct Counsel Channel with {activeChatPartner.clientName}
+                    No messages yet. Start your conversation.
                   </h4>
                   <p style={{ margin: 0, fontSize: '12px', color: '#64748B' }}>
-                    Regarding Case <strong>{activeChatPartner.caseNumber}</strong>. Type your reply below to continue the conversation in real-time.
+                    Direct Counsel Channel with {activeChatPartner.clientName} regarding Case <strong>{activeChatPartner.caseNumber}</strong>.
                   </p>
                 </div>
               ) : (

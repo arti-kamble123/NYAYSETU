@@ -277,14 +277,15 @@ export default function RegisterNewCaseView({
         paddingBottom: '80px',
       }}
     >
-      {/* 1. Header Bar (Dark Navy matching Screenshot 2, 3, 4) */}
+      {/* 1. Header Bar (Dark Navy with Gold Bottom Border) */}
       <div
         className="register-new-case-header"
         style={{
           backgroundColor: '#061325',
           color: '#FFFFFF',
-          padding: '16px 36px',
-          boxShadow: '0 2px 8px rgba(6, 19, 37, 0.25)',
+          padding: '16px 24px',
+          borderBottom: '1.5px solid rgba(212, 175, 55, 0.35)',
+          boxShadow: '0 2px 10px rgba(6, 19, 37, 0.22)',
           position: 'sticky',
           top: 0,
           zIndex: 100,
@@ -299,46 +300,68 @@ export default function RegisterNewCaseView({
             width: '100%',
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'space-between',
             gap: '14px',
             boxSizing: 'border-box',
           }}
         >
-          <button
-            type="button"
-            onClick={onBack}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <button
+              type="button"
+              onClick={onBack}
+              style={{
+                background: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(212, 175, 55, 0.3)',
+                borderRadius: '10px',
+                color: '#FFFFFF',
+                cursor: 'pointer',
+                width: '36px',
+                height: '36px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+              title="Back"
+              aria-label="Back"
+            >
+              <ChevronLeft size={20} strokeWidth={2.4} color="#D4AF37" />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <h1
+                style={{
+                  margin: 0,
+                  fontSize: '18px',
+                  fontWeight: 700,
+                  color: '#F3E5AB',
+                  letterSpacing: '-0.2px',
+                }}
+              >
+                {existingCase ? 'Edit Case Matter' : 'Register New Case'}
+              </h1>
+            </div>
+          </div>
+          <span
             style={{
-              background: 'none',
-              border: 'none',
-              color: '#FFFFFF',
-              cursor: 'pointer',
-              padding: '4px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            title="Back"
-            aria-label="Back"
-          >
-            <ChevronLeft size={24} strokeWidth={2.4} color="#D4AF37" />
-          </button>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: '18px',
+              fontSize: '11px',
               fontWeight: 700,
               color: '#F3E5AB',
-              letterSpacing: '-0.2px',
+              background: 'rgba(212, 175, 55, 0.14)',
+              border: '1px solid rgba(212, 175, 55, 0.35)',
+              padding: '4px 10px',
+              borderRadius: '999px',
+              whiteSpace: 'nowrap',
             }}
           >
-            {existingCase ? 'Edit Case Matter' : 'Register New Case'}
-          </h1>
+            {formData.internalCaseId || defaultInternalId}
+          </span>
         </div>
       </div>
 
-      {/* 2. Main Form Container (Responsive: Full page web layout & clean mobile layout) */}
+      {/* 2. Main Form Container (Responsive: Centered card on web, clean padding on mobile) */}
       <div className="register-case-body-container">
         <div className="register-case-inner-card">
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
           {/* ========================================================= */}
           {/* QUICK LINK FROM CITIZEN CONSULTATION BANNER              */}
           {/* ========================================================= */}
@@ -478,12 +501,15 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'caseNumber' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '10px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px', gap: '8px', flexWrap: 'wrap' }}>
                   <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
                     Court Case Number (Optional)
                   </span>
@@ -517,9 +543,12 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'cnrNumber' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '10px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
@@ -756,15 +785,21 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'clientName' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
+                <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748B', marginBottom: '2px' }}>
+                  Client Name *
+                </div>
                 <input
                   type="text"
                   required
-                  placeholder="Client Name *"
+                  placeholder="e.g. Aarav Deshmukh"
                   value={formData.clientName}
                   onFocus={() => setFocusedField('clientName')}
                   onBlur={() => setFocusedField(null)}
@@ -788,9 +823,12 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'clientContact' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
@@ -833,9 +871,12 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'clientEmail' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
@@ -872,15 +913,18 @@ export default function RegisterNewCaseView({
               {/* Client User ID (Auto-fetched from Consultation UID) */}
               <div
                 style={{
-                  background: '#FFFFFF',
+                  background: '#F8FAFC',
                   border: focusedField === 'citizenId' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px', gap: '8px', flexWrap: 'wrap' }}>
                   <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
                     Client User ID / UID
                   </span>
@@ -916,15 +960,21 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'opponentName' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
+                <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748B', marginBottom: '2px' }}>
+                  Opponent Party *
+                </div>
                 <input
                   type="text"
                   required
-                  placeholder="Opponent Party *"
+                  placeholder="e.g. Respondent / Opposite Party Name"
                   value={formData.opponentName}
                   onFocus={() => setFocusedField('opponentName')}
                   onBlur={() => setFocusedField(null)}
@@ -948,14 +998,20 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'opponentAdvocate' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '8px 16px 10px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
                 }}
               >
+                <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748B', marginBottom: '2px' }}>
+                  Opponent Advocate / Counsel (Optional)
+                </div>
                 <input
                   type="text"
-                  placeholder="Opponent Advocate / Counsel"
+                  placeholder="e.g. Adv. Opposite Counsel"
                   value={formData.opponentAdvocate}
                   onFocus={() => setFocusedField('opponentAdvocate')}
                   onBlur={() => setFocusedField(null)}
@@ -1037,31 +1093,32 @@ export default function RegisterNewCaseView({
                 />
               </div>
 
-              {/* Current Case Status Dropdown (Matches Screenshot 3) */}
+              {/* Current Case Status Dropdown */}
               <div style={{ position: 'relative' }}>
                 <div
                   onClick={() => setActiveDropdown(activeDropdown === 'caseStatus' ? null : 'caseStatus')}
                   style={{
                     background: '#FFFFFF',
-                    border: '1.5px solid #061325', // Highlighted outline as in screenshot 3
+                    border: activeDropdown === 'caseStatus' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                     borderRadius: '12px',
                     padding: '8px 16px 10px',
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    boxShadow: '0 2px 6px rgba(6, 19, 37, 0.08)',
+                    boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
+                    transition: 'border-color 0.15s ease',
                   }}
                 >
                   <div style={{ display: 'flex', flexDirection: 'column' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#061325', marginBottom: '2px' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: activeDropdown === 'caseStatus' ? '#061325' : '#64748B', marginBottom: '2px' }}>
                       Current Case Status
                     </span>
-                    <span style={{ fontSize: '14.5px', fontWeight: 700, color: '#0A192F' }}>
+                    <span style={{ fontSize: '14.5px', fontWeight: 600, color: '#0A192F' }}>
                       {formData.caseStatus}
                     </span>
                   </div>
-                  <ChevronDown size={18} color="#061325" />
+                  <ChevronDown size={18} color={activeDropdown === 'caseStatus' ? '#061325' : '#64748B'} />
                 </div>
 
                 {activeDropdown === 'caseStatus' && (
@@ -1180,14 +1237,17 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'matterBrief' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '10px 16px 12px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
                 }}
               >
+                <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                  Matter Brief &amp; Prayer
+                </div>
                 <textarea
                   rows={3}
-                  placeholder="Matter Brief & Prayer"
+                  placeholder="Enter key facts, cause of action, and legal relief sought..."
                   value={formData.matterBrief}
                   onFocus={() => setFocusedField('matterBrief')}
                   onBlur={() => setFocusedField(null)}
@@ -1198,7 +1258,7 @@ export default function RegisterNewCaseView({
                     outline: 'none',
                     background: 'transparent',
                     fontSize: '14px',
-                    lineHeight: '1.5',
+                    lineHeight: '1.55',
                     fontWeight: 500,
                     color: '#0A192F',
                     fontFamily: 'inherit',
@@ -1214,14 +1274,17 @@ export default function RegisterNewCaseView({
                   background: '#FFFFFF',
                   border: focusedField === 'confidentialNotes' ? '1.5px solid #061325' : '1.5px solid #CBD5E1',
                   borderRadius: '12px',
-                  padding: '12px 16px',
+                  padding: '10px 16px 12px',
                   boxShadow: '0 1px 3px rgba(10, 25, 47, 0.03)',
                   transition: 'border-color 0.15s ease',
                 }}
               >
+                <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                  Confidential Advocate Notes (Private)
+                </div>
                 <textarea
                   rows={2}
-                  placeholder="Confidential Advocate Notes"
+                  placeholder="Internal strategy notes, witness reminders, or chamber remarks (visible only to Advocate)..."
                   value={formData.confidentialNotes}
                   onFocus={() => setFocusedField('confidentialNotes')}
                   onBlur={() => setFocusedField(null)}
@@ -1232,7 +1295,7 @@ export default function RegisterNewCaseView({
                     outline: 'none',
                     background: 'transparent',
                     fontSize: '14px',
-                    lineHeight: '1.5',
+                    lineHeight: '1.55',
                     fontWeight: 500,
                     color: '#0A192F',
                     fontFamily: 'inherit',

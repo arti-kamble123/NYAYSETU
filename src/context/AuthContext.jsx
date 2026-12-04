@@ -290,7 +290,9 @@ export function AuthProvider({ children }) {
       console.warn('Sync to admin service note:', err.message);
     }
 
-    // Set active session
+    // Set active session (clear previous user's notification/message session cache)
+    localStorage.removeItem('nyaysetu_shared_notifications');
+    localStorage.removeItem('nyaysetu_shared_messages');
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(newUser));
     setUser(newUser);
     setIsLoading(false);
@@ -319,8 +321,10 @@ export function AuthProvider({ children }) {
 
     if (!matchedUser) {
       // Auto-register new mobile user dynamically without hardcoding
+      const generatedId = 'usr_' + Date.now();
       matchedUser = {
-        id: 'usr_' + Date.now(),
+        id: generatedId,
+        uid: generatedId,
         name: `User ${cleanMobile.slice(-4)}`,
         email: `user.${cleanMobile}@nyaysetu.in`,
         password: 'password123',
@@ -336,6 +340,8 @@ export function AuthProvider({ children }) {
     }
 
     try {
+      localStorage.removeItem('nyaysetu_shared_notifications');
+      localStorage.removeItem('nyaysetu_shared_messages');
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(matchedUser));
       setUser(matchedUser);
       setIsLoading(false);
@@ -400,6 +406,8 @@ export function AuthProvider({ children }) {
       }
 
       const updatedList = registeredUsers.map((u) => u.email.toLowerCase() === normalizedEmail ? matched : u);
+      localStorage.removeItem('nyaysetu_shared_notifications');
+      localStorage.removeItem('nyaysetu_shared_messages');
       localStorage.setItem(USERS_KEY, JSON.stringify(updatedList));
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(matched));
       setUser(matched);
@@ -447,6 +455,8 @@ export function AuthProvider({ children }) {
     };
 
     const updatedUsers = [newRegisteredUser, ...registeredUsers];
+    localStorage.removeItem('nyaysetu_shared_notifications');
+    localStorage.removeItem('nyaysetu_shared_messages');
     localStorage.setItem(USERS_KEY, JSON.stringify(updatedUsers));
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(newRegisteredUser));
 
@@ -597,6 +607,8 @@ export function AuthProvider({ children }) {
   const logout = () => {
     try {
       localStorage.removeItem(AUTH_USER_KEY);
+      localStorage.removeItem('nyaysetu_shared_notifications');
+      localStorage.removeItem('nyaysetu_shared_messages');
       setUser(null);
       setErrorMessage(null);
     } catch (e) {
@@ -607,6 +619,8 @@ export function AuthProvider({ children }) {
   const resetFlow = () => {
     try {
       localStorage.removeItem(AUTH_USER_KEY);
+      localStorage.removeItem('nyaysetu_shared_notifications');
+      localStorage.removeItem('nyaysetu_shared_messages');
       localStorage.removeItem(FIRST_LAUNCH_KEY);
       localStorage.removeItem(ONBOARDING_DONE_KEY);
       setUser(null);

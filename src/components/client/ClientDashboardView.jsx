@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import '../../styles/ClientDashboard.css';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../localization/LanguageContext';
-import nyaySetuDataService, { DATA_CHANGE_EVENT, deduplicateMessages } from '../../services/nyaySetuDataService';
+import nyaySetuDataService, { DATA_CHANGE_EVENT, deduplicateMessages, buildCanonicalConversationId } from '../../services/nyaySetuDataService';
 import ProfileRedesignedView from '../profile/ProfileRedesignedView';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -87,6 +87,57 @@ export default function ClientDashboardView({
   const [showAdvocateProfileModal, setShowAdvocateProfileModal] = useState(null);
   const [selectedNoticeForPreview, setSelectedNoticeForPreview] = useState(null);
   const [isGeneratingClientNoticePdf, setIsGeneratingClientNoticePdf] = useState(false);
+
+  const handleDownloadClientNoticeDirectly = async (noticeDoc) => {
+    if (!noticeDoc) return;
+    try {
+      const pdfUrl = noticeDoc.pdfUrl || noticeDoc.fileUrl || noticeDoc.fileURL || '';
+      if (pdfUrl && pdfUrl.startsWith('http')) {
+        await nyaySetuDataService.downloadDocumentFile(noticeDoc);
+        showToast(`✅ Legal Notice PDF downloaded.`);
+        return;
+      }
+      // Generate clean PDF directly if binary wasn't uploaded to cloud Storage
+      const cleanRef = (noticeDoc.refNo || noticeDoc.caseNumber || noticeDoc.id || 'NYAY_LN_2026').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const fileName = `Statutory_Legal_Notice_${cleanRef}.pdf`;
+      const advHeading = (noticeDoc.advocateName || 'ADVOCATE').toUpperCase();
+      const bodyText = noticeDoc.draftContent || [
+        `LEGAL DEMAND NOTICE - ${String(noticeDoc.category || noticeDoc.noticeClassification || 'STATUTORY NOTICE').toUpperCase()}`,
+        `REF NO: ${noticeDoc.refNo || cleanRef}`,
+        `DATE: ${noticeDoc.date || ''}`,
+        `ADVOCATE: ${noticeDoc.advocateName || ''}`,
+        `CLIENT: ${noticeDoc.clientName || ''}`,
+        `OPPONENT: ${noticeDoc.opponentName || ''}`,
+        `CLAIM AMOUNT: ${noticeDoc.claimAmount || ''} | CURE PERIOD: ${noticeDoc.statutoryCurePeriod || '15 Days'}`,
+        '',
+        noticeDoc.factualNarrative || noticeDoc.description || 'Statutory legal demand notice record.',
+      ].join('\n');
+
+      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      pdf.setFont('times', 'bold');
+      pdf.setFontSize(14);
+      pdf.text(`${advHeading} & ASSOCIATES`, 105, 18, { align: 'center' });
+      pdf.setFont('times', 'normal');
+      pdf.setFontSize(10);
+      pdf.text(`Bar Council Enrolment: ${noticeDoc.advocateBarEnrolment || 'Verified Counsel'}`, 105, 24, { align: 'center' });
+      pdf.line(15, 28, 195, 28);
+      pdf.setFontSize(11);
+      const lines = pdf.splitTextToSize(bodyText, 178);
+      let y = 36;
+      lines.forEach((ln) => {
+        if (y > 278) {
+          pdf.addPage();
+          y = 20;
+        }
+        pdf.text(ln, 16, y);
+        y += 5.5;
+      });
+      pdf.save(fileName);
+      showToast(`✅ Notice PDF downloaded: ${fileName}`);
+    } catch (err) {
+      await nyaySetuDataService.downloadDocumentFile(noticeDoc);
+    }
+  };
 
   const handleDownloadClientNoticePdf = async () => {
     if (isGeneratingClientNoticePdf) return;
@@ -326,6 +377,8 @@ export default function ClientDashboardView({
   const [advocateSpecialization, setAdvocateSpecialization] = useState('All');
   const [newMessageText, setNewMessageText] = useState('');
   const [notifFilter, setNotifFilter] = useState('all');
+  const [docSearchQuery, setDocSearchQuery] = useState('');
+  const [docFilterMode, setDocFilterMode] = useState('All');
 
   // Document Upload States
   const [selectedUploadCaseNumber, setSelectedUploadCaseNumber] = useState('');
@@ -342,16 +395,26 @@ export default function ClientDashboardView({
   const [selectedAdvocateEmail, setSelectedAdvocateEmail] = useState('');
 
   // Derived Conversation & Partner Identity
-  const clientUid = user?.id || user?.uid || 'usr_client_demo';
+  const clientUid = user?.id || user?.uid || (isDefaultDemoClient ? 'usr_client_demo' : '');
   const activeConv = clientConversations.find((c) => c.advocateEmail === selectedAdvocateEmail) || clientConversations[0] || {};
-  const effectiveCaseNumber = activeChatCaseNumber || activeConv.caseNumber || (cases && cases[0]?.caseNumber) || 'CS/1402/2023';
+  const effectiveCaseNumber = activeChatCaseNumber || activeConv.caseNumber || (cases && cases[0]?.caseNumber) || (isDefaultDemoClient ? 'CS/1402/2023' : 'General');
   const activeChatCase = cases.find((c) => c.caseNumber === effectiveCaseNumber) || cases[0] || {};
-  const assignedAdvocateName = activeConv.advocateName || activeChatCase.advocate || activeChatCase.advocateName || 'Adv. Rajeshwar Rao';
-  const assignedAdvocateEmail = (activeConv.advocateEmail || activeChatCase.advocateEmail || 'rajeshwar.rao@nyaysetu.in').toLowerCase().trim();
-  const assignedAdvocateUid = activeConv.advocateUid || activeChatCase.advocateId || activeChatCase.advocateUid || 'usr_adv_1';
-  const aClean = assignedAdvocateEmail.replace(/[^a-z0-9]/g, '_');
-  const cClean = (clientEmail || 'client').toLowerCase().trim().replace(/[^a-z0-9]/g, '_');
-  const currentConversationId = `conv_${[aClean, cClean].sort().join('_')}`;
+  const assignedAdvocateName = activeConv.advocateName || activeChatCase.advocate || activeChatCase.advocateName || (isDefaultDemoClient ? 'Adv. Rajeshwar Rao' : 'Assigned Counsel');
+  const assignedAdvocateEmail = (activeConv.advocateEmail || activeChatCase.advocateEmail || (isDefaultDemoClient ? 'rajeshwar.rao@nyaysetu.in' : '')).toLowerCase().trim();
+  const assignedAdvocateUid = activeConv.advocateUid || activeChatCase.advocateId || activeChatCase.advocateUid || (isDefaultDemoClient ? 'usr_adv_1' : '');
+  const currentConversationId = (assignedAdvocateEmail || assignedAdvocateUid)
+    ? buildCanonicalConversationId(assignedAdvocateEmail || assignedAdvocateUid, clientEmail || clientUid)
+    : '';
+
+  // Reset chat state whenever the logged-in client account changes (prevents cross-session leakage)
+  useEffect(() => {
+    setSelectedAdvocateEmail('');
+    setActiveChatCaseNumber('');
+    setMessages([]);
+    setNewMessageText('');
+    setClientChatAttachedDoc(null);
+    setClientConversations([]);
+  }, [clientEmail, clientUid]);
 
   const handleDirectFileSelection = (file) => {
     if (!file) {
@@ -394,15 +457,30 @@ export default function ClientDashboardView({
     }
     setConsultations(nyaySetuDataService.getConsultations('client', clientEmail, user?.id || user?.uid));
     const rawDocs = nyaySetuDataService.getDocuments('client', clientEmail, null, user?.id || user?.uid) || [];
-    // Strict Legal Privacy: Clients only see notices that have been officially reviewed and sent by Advocate
+    // Strict Legal Privacy: Clients ONLY see notices explicitly shared with their UID
     const clientNotices = nyaySetuDataService.getNotices('client', user?.id || user?.uid, clientEmail) || [];
+    const safeDocs = rawDocs.filter((d) => !(d.isLegalNotice || d.category?.includes('Notice')) || nyaySetuDataService.isNoticeSharedWithClient(d));
     const mergedDocs = [
-      ...rawDocs.filter((d) => d.noticeStatus !== 'draft'),
-      ...clientNotices.filter((n) => !rawDocs.some((d) => d.id === n.id || d.id === `doc-${n.id}`)),
+      ...safeDocs,
+      ...clientNotices.filter((n) => !safeDocs.some((d) => d.id === n.id || d.id === `doc-${n.id}`)),
     ];
     setDocuments(mergedDocs);
     setPayments(nyaySetuDataService.getPayments(clientEmail));
-    setMessages(nyaySetuDataService.getMessages(clientEmail, user?.id || user?.uid, currentConversationId, 'client', effectiveCaseNumber, assignedAdvocateEmail));
+    if (currentConversationId || assignedAdvocateEmail || assignedAdvocateUid) {
+      setMessages(
+        nyaySetuDataService.getMessages(
+          clientEmail,
+          user?.id || user?.uid,
+          currentConversationId,
+          'client',
+          effectiveCaseNumber,
+          assignedAdvocateEmail,
+          assignedAdvocateUid
+        )
+      );
+    } else {
+      setMessages([]);
+    }
     setNotifications(nyaySetuDataService.getNotifications('client', clientEmail, user?.id || user?.uid));
     setAdvocatesList(nyaySetuDataService.getAdvocates());
   };
@@ -439,7 +517,34 @@ export default function ClientDashboardView({
     const handleDataSync = () => reloadData();
     window.addEventListener(DATA_CHANGE_EVENT, handleDataSync);
     window.addEventListener('storage', handleDataSync);
-    const unsubConsultations = nyaySetuDataService.subscribeToConsultations(() => reloadData());
+    const unsubConsultations = nyaySetuDataService.subscribeToConsultations(
+      () => reloadData(),
+      { role: 'client', userUid: user?.id || user?.uid || '', userEmail: clientEmail }
+    );
+    const unsubDocuments = nyaySetuDataService.subscribeToDocuments(
+      { role: 'client', userId: clientUid, userEmail: clientEmail, userName: clientName },
+      (scopedDocs) => {
+        const clientNotices = nyaySetuDataService.getNotices('client', user?.id || user?.uid, clientEmail) || [];
+        const safeDocs = Array.isArray(scopedDocs)
+          ? scopedDocs.filter((d) => !(d.isLegalNotice || d.category?.includes('Notice')) || nyaySetuDataService.isNoticeSharedWithClient(d))
+          : [];
+        const mergedDocs = [
+          ...safeDocs,
+          ...clientNotices.filter((n) => !safeDocs.some((d) => d.id === n.id || d.id === `doc-${n.id}`)),
+        ];
+        setDocuments(mergedDocs);
+      }
+    );
+    const unsubNotices = nyaySetuDataService.subscribeToNotices
+      ? nyaySetuDataService.subscribeToNotices(
+          { role: 'client', userId: clientUid, userEmail: clientEmail },
+          () => reloadData()
+        )
+      : () => {};
+    const unsubNotifs = nyaySetuDataService.subscribeToUserNotifications(
+      { userId: clientUid, userEmail: clientEmail, role: 'client' },
+      (notifs) => setNotifications(Array.isArray(notifs) ? notifs : [])
+    );
 
     // Fetch real registered advocate profiles from Firebase Firestore
     if (nyaySetuDataService.fetchAdvocatesFromFirebase) {
@@ -451,33 +556,58 @@ export default function ClientDashboardView({
     return () => {
       window.removeEventListener(DATA_CHANGE_EVENT, handleDataSync);
       window.removeEventListener('storage', handleDataSync);
-      if (unsubConsultations) unsubConsultations();
+      if (typeof unsubConsultations === 'function') unsubConsultations();
+      if (typeof unsubDocuments === 'function') unsubDocuments();
+      if (typeof unsubNotices === 'function') unsubNotices();
+      if (typeof unsubNotifs === 'function') unsubNotifs();
     };
-  }, [clientEmail, user?.id, user?.uid, isDefaultDemoClient, currentConversationId, assignedAdvocateEmail, effectiveCaseNumber]);
+  }, [clientEmail, clientName, clientUid, user?.id, user?.uid, isDefaultDemoClient, currentConversationId, assignedAdvocateEmail, effectiveCaseNumber]);
 
-  // Live Firestore subscription for two-way chat messages
+  // Live Firestore subscription for two-way chat messages (only mark read while viewing Messages)
   useEffect(() => {
+    if (!currentConversationId || (!assignedAdvocateEmail && !assignedAdvocateUid)) {
+      setMessages([]);
+      return;
+    }
+
     const unsubscribe = nyaySetuDataService.subscribeToMessages(
       {
+        role: 'client',
         conversationId: currentConversationId,
         clientEmail,
         clientUid,
         advocateEmail: assignedAdvocateEmail,
         advocateUid: assignedAdvocateUid,
+        peerEmail: assignedAdvocateEmail,
+        peerUid: assignedAdvocateUid,
         caseNumber: effectiveCaseNumber,
       },
       (updated) => {
-        setMessages(deduplicateMessages(updated));
+        const deduped = deduplicateMessages(updated);
+        setMessages(deduped);
+        if (selectedMenu === 'client-messages') {
+          const hasUnreadFromAdv = deduped.some((m) => {
+            const mSender = (m.senderEmail || '').toLowerCase().trim();
+            const isFromOther =
+              (m.senderRole && m.senderRole !== 'client') ||
+              (clientEmail && mSender && mSender !== clientEmail.toLowerCase().trim());
+            return isFromOther && !m.isRead && m.status !== 'read';
+          });
+          if (hasUnreadFromAdv) {
+            nyaySetuDataService.markMessagesAsRead(currentConversationId, clientEmail, clientUid);
+          }
+        }
       }
     );
 
-    // Mark messages as read by client when viewing
-    nyaySetuDataService.markMessagesAsRead(currentConversationId, clientEmail, clientUid);
+    if (selectedMenu === 'client-messages') {
+      nyaySetuDataService.markMessagesAsRead(currentConversationId, clientEmail, clientUid);
+    }
 
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, [currentConversationId, clientEmail, clientUid, assignedAdvocateEmail, assignedAdvocateUid, effectiveCaseNumber]);
+  }, [selectedMenu, currentConversationId, clientEmail, clientUid, assignedAdvocateEmail, assignedAdvocateUid, effectiveCaseNumber]);
 
   // Auto-scroll chat to latest message
   useEffect(() => {
@@ -669,25 +799,29 @@ export default function ClientDashboardView({
       // 1. Find assigned case and details
       const matchedCase = cases.find((c) => c.caseNumber === caseNumber) || cases[0];
       const caseId = matchedCase?.id || matchedCase?.internalCaseId || caseNumber;
-      const clientUid = user?.id || user?.uid || matchedCase?.clientId || 'usr_client_demo';
-      const advocateId = matchedCase?.advocateId || matchedCase?.advocateUid || 'usr_adv_1';
-      const advocateEmail = matchedCase?.advocateEmail || 'rajeshwar.rao@nyaysetu.in';
-      const advocateName = matchedCase?.advocate || matchedCase?.advocateName || 'Adv. Rajeshwar Rao';
+      const effectiveClientUid = user?.id || user?.uid || matchedCase?.clientId || (isDefaultDemoClient ? 'usr_client_demo' : '');
+      const advocateId = matchedCase?.advocateId || matchedCase?.advocateUid || (isDefaultDemoClient ? 'usr_adv_1' : '');
+      const advocateEmail = matchedCase?.advocateEmail || (isDefaultDemoClient ? 'rajeshwar.rao@nyaysetu.in' : '');
+      const advocateName = matchedCase?.advocate || matchedCase?.advocateName || (isDefaultDemoClient ? 'Adv. Rajeshwar Rao' : 'Assigned Counsel');
 
       // 2. Upload file to Firebase Storage (with local fallback metadata)
       const fileData = await nyaySetuDataService.uploadDocumentFile(file, caseNumber);
 
-      // 3. Save document details in Firestore & local cache
+      // 3. Save document details in Firestore & local cache with strict ownership metadata
       await nyaySetuDataService.shareDocument({
         title,
+        documentTitle: title,
         category,
         description,
         caseNumber,
         caseId,
         court: matchedCase?.court || 'City Civil Court, Mumbai',
-        clientId: clientUid,
-        clientUid: clientUid,
-        ownerId: clientUid,
+        uploadedByUserId: effectiveClientUid,
+        uploadedByRole: 'client',
+        clientId: effectiveClientUid,
+        clientUid: effectiveClientUid,
+        citizenId: matchedCase?.citizenId || matchedCase?.citizenUid || effectiveClientUid,
+        ownerId: effectiveClientUid,
         clientEmail,
         clientName,
         advocateId,
@@ -699,6 +833,7 @@ export default function ClientDashboardView({
         size: fileData.fileSize,
         type: fileData.fileType,
         fileUrl: fileData.fileUrl || '',
+        fileURL: fileData.fileUrl || '',
         storagePath: fileData.storagePath || '',
         rawFile: file,
         status: 'Pending', // Pending review by Advocate
@@ -780,7 +915,7 @@ export default function ClientDashboardView({
     if (isSendingMessageRef.current || isSendingMessage || isUploadingClientChatDoc) return;
     const textToSend = newMessageText.trim();
     const docToSend = clientChatAttachedDoc;
-    if (!textToSend && !docToSend) return;
+    if ((!textToSend && !docToSend) || (!assignedAdvocateEmail && !assignedAdvocateUid)) return;
 
     isSendingMessageRef.current = true;
     setIsSendingMessage(true);
@@ -934,45 +1069,51 @@ export default function ClientDashboardView({
         </div>
       )}
 
-      {/* Generated Legal Notice Alert for Client */}
-      {documents.filter((d) => d.isLegalNotice || d.category?.includes('Notice')).length > 0 && (
-        <div style={{ background: '#FFFFFF', border: '1px solid rgba(212, 175, 55, 0.45)', borderRadius: '12px', padding: '16px 20px', marginBottom: '20px', boxShadow: '0 2px 8px rgba(10, 25, 47, 0.04)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <div style={{ width: '46px', height: '46px', borderRadius: '10px', background: '#0A192F', color: '#D4AF37', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-              <Scale size={24} />
-            </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: '1.02rem', color: '#0A192F' }}>
-                  Statutory Legal Demand Notice Dispatched by {documents.find((d) => d.isLegalNotice || d.category?.includes('Notice'))?.advocateName || 'Counsel'}
-                </strong>
-                <span style={{ fontSize: '0.75rem', fontWeight: '700', background: 'rgba(16, 185, 129, 0.15)', color: '#059669', padding: '2px 8px', borderRadius: '10px' }}>
-                  ● Registered in Encrypted Vault
-                </span>
+      {/* Shared Legal Notice Alert for Client */}
+      {(() => {
+        const sharedNotices = documents.filter((d) => (d.isLegalNotice || d.category?.includes('Notice')) && nyaySetuDataService.isNoticeSharedWithClient(d));
+        const latestNotice = sharedNotices[0];
+        if (!latestNotice) return null;
+        const shareStatusLabel = nyaySetuDataService.getNoticeSharingStatus(latestNotice);
+        return (
+          <div style={{ background: '#FFFFFF', border: '1px solid rgba(212, 175, 55, 0.45)', borderRadius: '12px', padding: '16px 20px', marginBottom: '20px', boxShadow: '0 2px 8px rgba(10, 25, 47, 0.04)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <div style={{ width: '46px', height: '46px', borderRadius: '10px', background: '#0A192F', color: '#D4AF37', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                <Scale size={24} />
               </div>
-              <p style={{ margin: '3px 0 0 0', fontSize: '0.86rem', color: '#475569' }}>
-                <strong>{documents.find((d) => d.isLegalNotice || d.category?.includes('Notice'))?.title}</strong> (Ref: {documents.find((d) => d.isLegalNotice || d.category?.includes('Notice'))?.refNo || 'NYAY/LN/2026/8450'}) • Demand: <strong>{documents.find((d) => d.isLegalNotice || d.category?.includes('Notice'))?.claimAmount || '₹5,00,000'}</strong>
-              </p>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: '1.02rem', color: '#0A192F' }}>
+                    {latestNotice.title || 'Statutory Legal Notice'}
+                  </strong>
+                  <span style={{ fontSize: '0.75rem', fontWeight: '700', background: shareStatusLabel === 'Delivered' ? '#DBEAFE' : 'rgba(16, 185, 129, 0.15)', color: shareStatusLabel === 'Delivered' ? '#1D4ED8' : '#059669', padding: '2px 8px', borderRadius: '10px' }}>
+                    ● {shareStatusLabel}
+                  </span>
+                </div>
+                <p style={{ margin: '3px 0 0 0', fontSize: '0.86rem', color: '#475569' }}>
+                  Category: <strong>{latestNotice.category || latestNotice.noticeClassification || 'Legal Notice'}</strong> • Advocate: <strong>{latestNotice.advocateName || 'Counsel'}</strong> • Date: <strong>{latestNotice.date || 'Recently'}</strong>
+                </p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                className="client-btn-primary"
+                style={{ fontSize: '0.85rem', padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                onClick={() => setSelectedNoticeForPreview(latestNotice)}
+              >
+                <FileText size={15} /> View PDF
+              </button>
+              <button
+                className="client-btn-secondary"
+                style={{ fontSize: '0.85rem', padding: '8px 14px', color: '#0A192F', border: '1px solid #CBD5E1', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                onClick={() => handleDownloadClientNoticeDirectly(latestNotice)}
+              >
+                <Download size={15} /> Download PDF
+              </button>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <button
-              className="client-btn-primary"
-              style={{ fontSize: '0.85rem', padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              onClick={() => setSelectedNoticeForPreview(documents.find((d) => d.isLegalNotice || d.category?.includes('Notice')))}
-            >
-              <FileText size={15} /> View Full Notice Draft
-            </button>
-            <button
-              className="client-btn-secondary"
-              style={{ fontSize: '0.85rem', padding: '8px 14px', color: '#0A192F', border: '1px solid #CBD5E1' }}
-              onClick={() => onNavigate && onNavigate('client-documents')}
-            >
-              Open Vault
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Two Column Layout: Active Cases & Consultations */}
       <div className="client-two-col">
@@ -2292,8 +2433,8 @@ export default function ClientDashboardView({
                   Matter: {apt.purpose}
                 </p>
                 <div style={{ marginTop: '8px', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-                  <span className={`status-badge ${apt.status === 'Scheduled' ? 'scheduled' : 'pending'}`} style={{ whiteSpace: 'nowrap' }}>
-                    ● Status: {apt.status}
+                  <span className={`status-badge ${apt.status === 'Scheduled' || apt.status === 'Approved' ? 'scheduled' : apt.status === 'Rejected' || apt.status === 'Cancelled' ? 'rejected' : 'pending'}`} style={{ whiteSpace: 'nowrap', ...(apt.status === 'Rejected' || apt.status === 'Cancelled' ? { background: 'rgba(239, 68, 68, 0.12)', color: '#DC2626' } : {}) }}>
+                    ● Status: {apt.status === 'Scheduled' ? 'Approved & Scheduled' : apt.status}
                   </span>
                   <span style={{ fontSize: '0.82rem', color: '#64748B' }}>Fee: {apt.fee}</span>
                 </div>
@@ -2301,13 +2442,23 @@ export default function ClientDashboardView({
             </div>
 
             <div className="apt-right" style={{ flexDirection: 'column', alignItems: 'flex-end', gap: '8px' }}>
-              {apt.status === 'Scheduled' && (
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#059669', background: '#ECFDF5', padding: '6px 12px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 600 }}>
+              {(apt.status === 'Scheduled' || apt.status === 'Accepted' || apt.status === 'Confirmed') && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#059669', background: '#ECFDF5', padding: '6px 12px', borderRadius: '8px', fontSize: '0.84rem', fontWeight: 600, border: '1px solid #A7F3D0' }}>
                   <CheckCircle2 size={16} color="#059669" /> Consultation Confirmed
                 </div>
               )}
+              {apt.status === 'Converted to Case' && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#065F46', background: '#ECFDF5', padding: '6px 12px', borderRadius: '8px', fontSize: '0.84rem', fontWeight: 600, border: '1px solid #A7F3D0' }}>
+                  <CheckCircle2 size={16} color="#059669" /> Case Registered in My Cases
+                </div>
+              )}
+              {apt.status === 'Completed' && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#1E3A8A', background: '#EFF6FF', padding: '6px 12px', borderRadius: '8px', fontSize: '0.84rem', fontWeight: 600, border: '1px solid #BFDBFE' }}>
+                  <CheckCircle2 size={16} color="#2563EB" /> Consultation Completed
+                </div>
+              )}
               {apt.status === 'Pending' && (
-                <span style={{ fontSize: '0.8rem', color: '#B45309', background: 'rgba(245, 158, 11, 0.1)', padding: '4px 10px', borderRadius: '4px' }}>
+                <span style={{ fontSize: '0.8rem', color: '#B45309', background: 'rgba(245, 158, 11, 0.12)', padding: '6px 12px', borderRadius: '8px', fontWeight: 600, border: '1px solid rgba(245, 158, 11, 0.25)' }}>
                   Awaiting Advocate Confirmation
                 </span>
               )}
@@ -2319,107 +2470,219 @@ export default function ClientDashboardView({
   );
 
   // 6. DOCUMENTS VIEW (Workflow 4)
-  const renderDocuments = () => (
-    <div className="client-card">
-      <div className="client-card-header">
-        <div>
-          <h2 className="client-card-title" style={{ fontSize: '1.3rem' }}>
-            <FileText size={24} /> Case Documents & Secure Vault
-          </h2>
-          <p style={{ margin: '4px 0 0 0', fontSize: '0.88rem', color: '#64748B' }}>
-            Access court pleadings, plaints, and evidence shared by your advocate or upload your required papers.
-          </p>
-        </div>
-        <button
-          className="client-btn-primary"
-          onClick={() => {
-            if (onNavigate) {
-              onNavigate('client-upload-document');
-            } else {
-              setShowUploadDocModal(true);
-            }
-          }}
-        >
-          <Upload size={16} /> Upload Case Document
-        </button>
-      </div>
+  const renderDocuments = () => {
+    const q = docSearchQuery.toLowerCase().trim();
+    const sharedByAdvCount = documents.filter((d) => d.sharedBy === 'advocate').length;
+    const uploadedByClientCount = documents.filter((d) => d.sharedBy !== 'advocate').length;
+    const legalNoticeCount = documents.filter((d) => d.isLegalNotice || d.category?.includes('Notice')).length;
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 290px), 1fr))', gap: '16px', marginTop: '16px' }}>
-        {documents.map((doc) => (
-          <div
-            key={doc.id}
-            style={{
-              border: '1px solid rgba(10, 25, 47, 0.08)',
-              borderRadius: '10px',
-              padding: '18px',
-              background: '#FFFFFF',
-              boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: 'rgba(10, 25, 47, 0.06)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0A192F' }}>
-                  <FileText size={20} />
-                </div>
-                <div>
-                  <span style={{ fontSize: '0.75rem', fontWeight: '600', color: '#B8972E', textTransform: 'uppercase' }}>
-                    {doc.category}
-                  </span>
-                  <div style={{ fontSize: '0.8rem', color: '#64748B' }}>Case: {doc.caseNumber}</div>
-                </div>
-              </div>
-              <span style={{ fontSize: '0.72rem', background: '#F1F5F9', padding: '3px 8px', borderRadius: '4px', color: '#475569' }}>
-                {doc.size}
-              </span>
+    const filteredDocs = documents.filter((doc) => {
+      if (docFilterMode === 'From Advocate' && doc.sharedBy !== 'advocate') return false;
+      if (docFilterMode === 'My Uploads' && doc.sharedBy === 'advocate') return false;
+      if (docFilterMode === 'Legal Notices' && !doc.isLegalNotice && !doc.category?.includes('Notice')) return false;
+      if (!q) return true;
+      return (
+        (doc.title || '').toLowerCase().includes(q) ||
+        (doc.category || '').toLowerCase().includes(q) ||
+        (doc.caseNumber || '').toLowerCase().includes(q) ||
+        (doc.advocateName || '').toLowerCase().includes(q)
+      );
+    });
+
+    const handleOpenUpload = () => {
+      if (onNavigate) {
+        onNavigate('client-upload-document');
+      } else {
+        setShowUploadDocModal(true);
+      }
+    };
+
+    return (
+      <div className="client-vault-page">
+        {/* Luxury Navy & Champagne Gold Hero Banner */}
+        <div className="client-vault-hero">
+          <div className="client-vault-hero-left">
+            <div className="client-vault-hero-icon">
+              <Shield size={24} />
             </div>
-
-            <h4 style={{ margin: '8px 0', fontSize: '0.98rem', color: '#0A192F', lineHeight: '1.4' }}>
-              {doc.title}
-            </h4>
-
-            {(doc.isLegalNotice || doc.category?.includes('Notice')) && (
-              <div style={{ background: 'rgba(212, 175, 55, 0.12)', border: '1px solid rgba(212, 175, 55, 0.35)', borderRadius: '6px', padding: '6px 10px', fontSize: '0.8rem', color: '#854D0E', marginBottom: '8px' }}>
-                ⚖️ <strong>Statutory Demand:</strong> {doc.claimAmount || '₹5,00,000'} • Ref: <code>{doc.refNo || doc.caseNumber || 'NYAY/LN/2026/8450'}</code>
+            <div>
+              <div className="client-vault-hero-title-row">
+                <h2 className="client-vault-hero-title">Case Documents &amp; Secure Vault</h2>
+                <span className="client-vault-security-pill">
+                  <CheckCircle2 size={12} /> AES-256 Protected
+                </span>
               </div>
-            )}
-
-            <div style={{ fontSize: '0.8rem', color: '#64748B', marginBottom: '12px' }}>
-              Uploaded on: {doc.date} • Shared by: <strong>{doc.sharedBy === 'advocate' ? doc.advocateName : 'You (Client)'}</strong>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderTop: '1px solid #F1F5F9', paddingTop: '10px' }}>
-              <span style={{ fontSize: '0.75rem', color: '#059669', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <Shield size={12} /> 256-bit Encrypted
-              </span>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {(doc.isLegalNotice || doc.category?.includes('Notice')) && (
-                  <button
-                    className="client-btn-primary"
-                    style={{ padding: '4px 10px', fontSize: '0.8rem' }}
-                    onClick={() => setSelectedNoticeForPreview(doc)}
-                  >
-                    View Draft
-                  </button>
-                )}
-                <button
-                  className="client-btn-secondary"
-                  style={{ color: '#0A192F', border: '1px solid #CBD5E1', padding: '4px 10px', fontSize: '0.8rem' }}
-                  onClick={async () => {
-                    const success = await nyaySetuDataService.downloadDocumentFile(doc);
-                    if (success) {
-                      showToast(`⬇️ "${doc.title}" downloaded.`);
-                    }
-                  }}
-                >
-                  <Download size={14} /> Download
-                </button>
-              </div>
+              <p className="client-vault-hero-subtitle">
+                Access court pleadings, plaints, statutory notices, and evidence shared with your counsel under Section 126 BSA 2023 privilege.
+              </p>
             </div>
           </div>
-        ))}
+          <div className="client-vault-hero-actions">
+            <button type="button" className="client-btn-primary" onClick={handleOpenUpload}>
+              <Upload size={16} /> Upload Case Document
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Metrics Strip */}
+        <div className="client-vault-stats-row">
+          <div className="client-vault-stat-card">
+            <div className="client-vault-stat-icon navy">
+              <FileText size={19} />
+            </div>
+            <div>
+              <div className="client-vault-stat-value">{documents.length}</div>
+              <div className="client-vault-stat-label">Total Vault Files</div>
+            </div>
+          </div>
+          <div className="client-vault-stat-card">
+            <div className="client-vault-stat-icon gold">
+              <Scale size={19} />
+            </div>
+            <div>
+              <div className="client-vault-stat-value">{sharedByAdvCount}</div>
+              <div className="client-vault-stat-label">Shared by Advocate</div>
+            </div>
+          </div>
+          <div className="client-vault-stat-card">
+            <div className="client-vault-stat-icon blue">
+              <User size={19} />
+            </div>
+            <div>
+              <div className="client-vault-stat-value">{uploadedByClientCount}</div>
+              <div className="client-vault-stat-label">Uploaded by You</div>
+            </div>
+          </div>
+          <div className="client-vault-stat-card">
+            <div className="client-vault-stat-icon emerald">
+              <Shield size={19} />
+            </div>
+            <div>
+              <div className="client-vault-stat-value">{legalNoticeCount}</div>
+              <div className="client-vault-stat-label">Legal Notices</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Toolbar & Documents Grid */}
+        <div className="client-vault-panel">
+          <div className="client-vault-toolbar">
+            <div className="client-vault-filter-pills">
+              {['All', 'From Advocate', 'My Uploads', 'Legal Notices'].map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`client-vault-filter-btn ${docFilterMode === mode ? 'active' : ''}`}
+                  onClick={() => setDocFilterMode(mode)}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            <div className="client-vault-search-wrap">
+              <Search size={15} className="client-vault-search-icon" />
+              <input
+                type="text"
+                className="client-vault-search-input"
+                placeholder="Search by document, case no., or category..."
+                value={docSearchQuery}
+                onChange={(e) => setDocSearchQuery(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {filteredDocs.length === 0 ? (
+            <div className="client-vault-empty">
+              <FileText size={40} color="#94A3B8" style={{ margin: '0 auto 10px' }} />
+              <h4 style={{ margin: '0 0 6px', color: '#0A192F', fontSize: '1.05rem', fontWeight: 700 }}>
+                {documents.length === 0 ? 'Your Secure Vault is Empty' : 'No Matching Documents Found'}
+              </h4>
+              <p style={{ margin: '0 0 16px', fontSize: '0.86rem', color: '#64748B' }}>
+                {documents.length === 0
+                  ? 'Upload KYC proofs, agreements, or case evidence to share securely with your assigned counsel.'
+                  : 'Try clearing your search or switching the category filter above.'}
+              </p>
+              <button type="button" className="client-btn-primary" onClick={handleOpenUpload}>
+                <Upload size={15} /> Upload Case Document
+              </button>
+            </div>
+          ) : (
+            <div className="client-vault-grid">
+              {filteredDocs.map((doc) => (
+                <div key={doc.id} className="client-vault-doc-card">
+                  <div>
+                    <div className="client-vault-doc-top">
+                      <div className="client-vault-doc-identity">
+                        <div className="client-vault-doc-icon-box">
+                          <FileText size={20} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="client-vault-doc-category">{doc.category || 'Case Document'}</div>
+                          <div className="client-vault-doc-case">Case: {doc.caseNumber || 'General'}</div>
+                        </div>
+                      </div>
+                      <span className="client-vault-doc-size">{doc.size || 'File'}</span>
+                    </div>
+
+                    <h4 className="client-vault-doc-title">{doc.title}</h4>
+                  </div>
+
+                  {(doc.isLegalNotice || doc.category?.includes('Notice')) && (
+                    <div style={{ background: 'rgba(212, 175, 55, 0.12)', border: '1px solid rgba(212, 175, 55, 0.38)', borderRadius: '8px', padding: '8px 11px', fontSize: '0.8rem', color: '#854D0E', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                      <span>⚖️ <strong>Category:</strong> {doc.classification || doc.category || 'Legal Notice'} • Ref: <code>{doc.refNo || doc.caseNumber || doc.id}</code></span>
+                      <span style={{ background: nyaySetuDataService.getNoticeSharingStatus(doc) === 'Delivered' ? '#DBEAFE' : '#DCFCE7', color: nyaySetuDataService.getNoticeSharingStatus(doc) === 'Delivered' ? '#1D4ED8' : '#15803D', padding: '2px 8px', borderRadius: '10px', fontWeight: 700, fontSize: '0.72rem' }}>
+                        ● {nyaySetuDataService.getNoticeSharingStatus(doc)}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="client-vault-doc-meta">
+                    <span>Created: <strong>{doc.date || 'Recently'}</strong></span>
+                    <span>Advocate: <strong style={{ color: '#0A192F' }}>{doc.sharedBy === 'advocate' ? (doc.advocateName || 'Assigned Counsel') : 'You (Client)'}</strong></span>
+                  </div>
+
+                  <div className="client-vault-doc-footer">
+                    <span className="client-vault-encrypted-tag">
+                      <Shield size={12} /> 256-bit Encrypted
+                    </span>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      {(doc.isLegalNotice || doc.category?.includes('Notice')) && (
+                        <button
+                          type="button"
+                          className="client-btn-primary"
+                          style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                          onClick={() => setSelectedNoticeForPreview(doc)}
+                        >
+                          View PDF
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="client-vault-download-btn"
+                        onClick={async () => {
+                          if (doc.isLegalNotice || doc.category?.includes('Notice')) {
+                            await handleDownloadClientNoticeDirectly(doc);
+                          } else {
+                            const success = await nyaySetuDataService.downloadDocumentFile(doc);
+                            if (success) {
+                              showToast(`⬇️ "${doc.title}" downloaded.`);
+                            }
+                          }
+                        }}
+                      >
+                        <Download size={14} /> {(doc.isLegalNotice || doc.category?.includes('Notice')) ? 'Download PDF' : 'Download'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   // 7. PAYMENTS VIEW
   const renderPayments = () => (
@@ -2619,10 +2882,16 @@ export default function ClientDashboardView({
             <div style={{ margin: 'auto', textAlign: 'center', padding: '50px 20px', color: '#64748B' }}>
               <MessageSquare size={40} color="#CBD5E1" style={{ margin: '0 auto 10px' }} />
               <h4 style={{ margin: '0 0 6px', color: '#0A192F', fontSize: '1rem', fontWeight: 700 }}>
-                Direct Legal Channel with {assignedAdvocateName}
+                No messages yet. Start your conversation.
               </h4>
               <p style={{ margin: 0, fontSize: '0.85rem' }}>
-                Pertaining to Case <strong>{effectiveCaseNumber}</strong>. Type your message below to communicate in real-time.
+                {assignedAdvocateEmail || assignedAdvocateUid ? (
+                  <>
+                    Direct Legal Channel with {assignedAdvocateName} • Case <strong>{effectiveCaseNumber}</strong>.
+                  </>
+                ) : (
+                  'No assigned counsel yet. Book a consultation or wait for case assignment to message your advocate.'
+                )}
               </p>
             </div>
           ) : (
@@ -2853,13 +3122,13 @@ export default function ClientDashboardView({
                 clientChatFileRef.current.click();
               }
             }}
-            disabled={isUploadingClientChatDoc}
+            disabled={isUploadingClientChatDoc || (!assignedAdvocateEmail && !assignedAdvocateUid)}
             title="Attach Legal Document (PDF, DOC, DOCX, JPG, JPEG, PNG up to 25MB)"
             style={{
               background: 'none',
               border: 'none',
-              cursor: isUploadingClientChatDoc ? 'not-allowed' : 'pointer',
-              color: isUploadingClientChatDoc ? '#94A3B8' : '#1E3A8A',
+              cursor: (isUploadingClientChatDoc || (!assignedAdvocateEmail && !assignedAdvocateUid)) ? 'not-allowed' : 'pointer',
+              color: (isUploadingClientChatDoc || (!assignedAdvocateEmail && !assignedAdvocateUid)) ? '#94A3B8' : '#1E3A8A',
               padding: '8px',
               borderRadius: '8px',
               display: 'flex',
@@ -2873,16 +3142,16 @@ export default function ClientDashboardView({
           <input
             type="text"
             className="chat-input"
-            placeholder={`Type your message to ${assignedAdvocateName}...`}
+            placeholder={assignedAdvocateEmail || assignedAdvocateUid ? `Type your message to ${assignedAdvocateName}...` : 'Assigned counsel required to start messaging...'}
             value={newMessageText}
             onChange={(e) => setNewMessageText(e.target.value)}
-            disabled={isSendingMessage || isUploadingClientChatDoc}
+            disabled={isSendingMessage || isUploadingClientChatDoc || (!assignedAdvocateEmail && !assignedAdvocateUid)}
           />
           <button
             type="submit"
             className="client-btn-primary chat-send-btn"
             style={{ padding: '10px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
-            disabled={isSendingMessage || isUploadingClientChatDoc || (!newMessageText.trim() && !clientChatAttachedDoc)}
+            disabled={isSendingMessage || isUploadingClientChatDoc || (!assignedAdvocateEmail && !assignedAdvocateUid) || (!newMessageText.trim() && !clientChatAttachedDoc)}
           >
             <Send size={16} />
             <span>{isSendingMessage ? 'Sending...' : isUploadingClientChatDoc ? 'Uploading...' : 'Send'}</span>
@@ -2913,7 +3182,8 @@ export default function ClientDashboardView({
           <button
             className="client-link-btn"
             onClick={() => {
-              nyaySetuDataService.markAllAsRead();
+              nyaySetuDataService.markAllAsRead(clientUid, clientEmail, 'client');
+              setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
               showToast('All notifications marked as read.');
             }}
           >
@@ -2953,9 +3223,19 @@ export default function ClientDashboardView({
               <div
                 key={n.id}
                 onClick={() => {
-                  nyaySetuDataService.markAsRead(n.id);
-                  if (n.category === 'messages' || n.type === 'message' || (n.title && n.title.toLowerCase().includes('message'))) {
+                  nyaySetuDataService.markAsRead(n.id, clientUid, clientEmail, 'client');
+                  setNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item)));
+                  if (n.notificationType === 'message' || n.category === 'messages' || n.type === 'message' || (n.title && n.title.toLowerCase().includes('message'))) {
+                    if (n.senderEmail) setSelectedAdvocateEmail(n.senderEmail.toLowerCase().trim());
                     if (onNavigate) onNavigate('client-messages');
+                  } else if (n.category === 'hearings' || n.route === '/cases') {
+                    if (onNavigate) onNavigate('client-cases');
+                  } else if (n.category === 'consultations' || n.route === '/consultations') {
+                    if (onNavigate) onNavigate('client-appointments');
+                  } else if (n.category === 'ecourts' || n.category === 'documents' || n.route === '/documents') {
+                    if (onNavigate) onNavigate('client-documents');
+                  } else if (n.route === '/payments') {
+                    if (onNavigate) onNavigate('client-payments');
                   }
                 }}
                 style={{
@@ -4635,11 +4915,11 @@ export default function ClientDashboardView({
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <CheckCircle2 size={16} color="#059669" />
                     <span style={{ fontSize: '0.85rem', color: '#065F46', fontWeight: '600' }}>
-                      Official Notice Dispatched by Your Advocate ({selectedNoticeForPreview.advocateName || 'Adv. Rajeshwar Rao'})
+                      Status: {nyaySetuDataService.getNoticeSharingStatus(selectedNoticeForPreview)} • Shared by {selectedNoticeForPreview.advocateName || 'Assigned Counsel'}
                     </span>
                   </div>
                   <span style={{ fontSize: '0.78rem', color: '#047857', background: '#FFFFFF', padding: '2px 8px', borderRadius: '4px', border: '1px solid rgba(16, 185, 129, 0.2)', fontWeight: '600' }}>
-                    Ref: {selectedNoticeForPreview.refNo || selectedNoticeForPreview.caseNumber || 'NYAY/LN/2026/8450'}
+                    Ref: {selectedNoticeForPreview.refNo || selectedNoticeForPreview.caseNumber || selectedNoticeForPreview.id}
                   </span>
                 </div>
 
@@ -4649,7 +4929,7 @@ export default function ClientDashboardView({
                     <Scale size={28} color="#D4AF37" strokeWidth={2.2} />
                   </div>
                   <h1 className="letterhead-firm-title">
-                    RAJESHWAR RAO & ASSOCIATES
+                    {(selectedNoticeForPreview.advocateName || 'ASSIGNED COUNSEL').toUpperCase()} &amp; ASSOCIATES
                   </h1>
                   <p className="letterhead-firm-sub">
                     ADVOCATES & LEGAL CONSULTANTS | HIGH COURT OF JUDICATURE AT BOMBAY

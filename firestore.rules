@@ -30,14 +30,30 @@ service cloud.firestore {
     //   Subcollection: /timeline/{eventId} - Case status events
     //
     // Collection: /documents/{docId}
+    // Document ID: Document unique identifier (e.g. 'doc-1', 'doc-1732789123456')
     // Fields:
-    //   - ownerId: string - Vault document owner UID
-    //   - sharedWithAdvocateId: string - Assigned advocate UID with access
-    //   - advocateUid: string - Assigned advocate UID
-    //   - clientUid: string - Linked client UID
-    //   - clientEmail: string - Linked client email
-    //   - title: string - Document title
-    //   - category: string - Document categorization
+    //   - id / documentId: string (optional, immutable, max 120) - Canonical document ID
+    //   - title / documentTitle: string (required at least one, 1..300) - Document title
+    //   - category: string (optional, max 120) - Document categorization
+    //   - uploadedByUserId: string (required on create for non-admin, immutable, max 120) - Uploader Firebase Auth UID
+    //   - uploadedByRole: string (optional, 'advocate' | 'client' | 'citizen' | 'admin') - Uploader role
+    //   - ownerId: string (optional, immutable, max 120) - Vault document owner UID
+    //   - advocateId / advocateUid / sharedWithAdvocateId: string (optional, max 120) - Assigned advocate UID
+    //   - advocateEmail: string (optional, max 160) - Assigned advocate email
+    //   - clientId / clientUid: string (optional, max 120) - Linked client UID
+    //   - clientEmail: string (optional, max 160) - Linked client email
+    //   - citizenId: string (optional, max 120) - Linked citizen UID
+    //   - caseId / caseNumber: string (optional, max 120) - Linked court case ID/number
+    //   - fileUrl / fileURL / pdfUrl: string (optional, max 2000) - Document file / PDF URL
+    //   - storagePath: string (optional, max 500) - Storage object path
+    //   - status / noticeStatus: string (optional) - Workflow / notice visibility status
+    //   - sharingStatus: string (optional) - 'Not Shared' | 'Shared' | 'Delivered'
+    //   - sharedAt / deliveredAt: string or timestamp (optional, max 60) - Sharing & delivery timestamps
+    //   - deliveryMethod: string (optional, max 100) - Delivery channel metadata
+    //   - isSharedWithClient / isConfidential / isLegalNotice / encrypted: bool (optional) - Visibility & security flags
+    //   - createdAt: string or timestamp (optional, immutable, max 60) - Creation timestamp
+    //   - updatedAt: string or timestamp (optional, max 60) - Last update timestamp
+    //   - accessPermissions: map (optional) - Fine-grained access control metadata
     //
     // Collection: /notices/{noticeId}
     // Document ID: Notice unique identifier (e.g. 'not-1', 'LN-2026-123')
@@ -48,7 +64,7 @@ service cloud.firestore {
     //   - advocateEmail: string (optional, max 120) - Assigned advocate's email
     //   - advocateName: string (optional, max 120) - Full name of the drafting advocate
     //   - advocateBarEnrolment: string (optional, max 100) - Bar Council enrolment number
-    //   - clientUid: string (optional, max 100) - Linked client's auth UID
+    //   - clientUid: string (optional, required 1..100 when shared, max 100) - Linked client's auth UID
     //   - clientEmail: string (optional, max 120) - Linked client's email
     //   - clientName: string (optional, max 120) - Full name of the client/claimant
     //   - clientPhone: string (optional, max 30) - Contact phone number of client
@@ -65,9 +81,17 @@ service cloud.firestore {
     //   - draftContent: string (optional, max 50000) - Full drafted legal notice text
     //   - refNo: string (optional, max 100) - Reference / dispatch tracking number
     //   - noticeStatus: string (required, 'draft' | 'reviewed' | 'sent_to_client')
+    //   - sharingStatus: string (optional) - 'Not Shared' | 'Shared' | 'Delivered'
+    //   - pdfUrl / fileUrl / fileURL: string (optional, max 2000) - Generated PDF / document URL
+    //   - storagePath: string (optional, max 500) - Storage object path
+    //   - fileName: string (optional, max 300) - Attachment/PDF filename
+    //   - size: string (max 60) or non-negative number (optional) - File size
+    //   - type: string (optional, max 120) - Document/MIME type
+    //   - deliveryMethod: string (optional, max 100) - Delivery channel metadata
     //   - createdAt: string or timestamp (optional, immutable) - Creation timestamp
     //   - updatedAt: string or timestamp (optional) - Last update timestamp
     //   - sentAt: string or timestamp (optional) - Timestamp when served/sent to client
+    //   - sharedAt / deliveredAt: string or timestamp (optional, max 60) - Sharing & delivery timestamps
     //   - title: string (optional, max 200) - Notice heading or title
     //   - isLegalNotice: bool (optional) - Flag confirming legal notice artifact
     //
@@ -119,6 +143,85 @@ service cloud.firestore {
     //   Subcollection: /messages/{messageId}
     //
     // Collection: /messages/{messageId} (root)
+    // Document ID: Message unique identifier (e.g. 'msg-1732789123456-abc123')
+    // Fields:
+    //   - id: string (required, immutable, 1..120) - Message unique ID
+    //   - senderUid: string (required, immutable, 1..120) - Sender Firebase Auth UID
+    //   - senderId: string (optional, immutable, max 120) - Sender ID alias
+    //   - receiverUid: string (optional, immutable, max 120) - Receiver Firebase Auth UID
+    //   - senderEmail: string (optional, immutable, max 160) - Sender email
+    //   - receiverEmail: string (optional, immutable, max 160) - Receiver email
+    //   - senderName: string (optional, immutable, max 150) - Sender display name
+    //   - receiverName: string (optional, immutable, max 150) - Receiver display name
+    //   - conversationId: string (required, immutable, 1..200) - Canonical thread ID
+    //   - senderRole: string (required, immutable) - 'advocate' | 'client' | 'citizen' | 'admin'
+    //   - receiverRole: string (optional, immutable) - 'advocate' | 'client' | 'citizen' | 'admin'
+    //   - partyRole: string (optional, immutable) - 'advocate' | 'client' | 'citizen' | 'admin'
+    //   - clientEmail: string (optional, immutable, max 160) - Client email
+    //   - clientName: string (optional, immutable, max 150) - Client display name
+    //   - clientUid: string (optional, immutable, max 120) - Client Firebase Auth UID
+    //   - advocateEmail: string (optional, immutable, max 160) - Advocate email
+    //   - advocateName: string (optional, immutable, max 150) - Advocate display name
+    //   - advocateUid: string (optional, immutable, max 120) - Advocate Firebase Auth UID
+    //   - caseId: string (optional, immutable, max 120) - Linked case ID
+    //   - caseNumber: string (optional, immutable, max 120) - Linked case number
+    //   - timestamp: string or timestamp (optional, immutable, max 80) - Formatted timestamp
+    //   - createdAt: string or timestamp (required, immutable, max 60) - ISO creation timestamp
+    //   - text: string (required, immutable, max 10000) - Message text body
+    //   - attachment: map or null (optional, immutable) - Attachment metadata
+    //   - fileUrl: string or null (optional, immutable, max 2000) - Attachment download URL
+    //   - fileName: string or null (optional, immutable, max 300) - Attachment filename
+    //   - fileType: string or null (optional, immutable, max 120) - Attachment MIME/type
+    //   - fileSize: number or null (optional, immutable, >= 0) - Attachment byte size
+    //   - status: string (required) - 'sent' | 'delivered' | 'read'
+    //   - isRead: bool (required) - Read receipt flag
+    //   - readAt: string or timestamp or null (optional) - Read timestamp
+    //
+    // Collection: /notifications/{notificationId}
+    // Document ID: Notification unique identifier (e.g. 'notif-...' or 'notif_msg_...')
+    // Fields:
+    //   - notificationId: string (required, immutable, 1..120) - Notification unique ID
+    //   - id: string (required, immutable, 1..120) - Notification ID alias
+    //   - recipientUserId: string or null (optional, immutable, max 120) - Target recipient UID
+    //   - receiverUid: string or null (optional, immutable, max 120) - Target recipient UID alias
+    //   - userId: string or null (optional, immutable, max 120) - Target user UID alias
+    //   - recipientEmail: string or null (optional, immutable, max 160) - Target recipient email
+    //   - receiverEmail: string or null (optional, immutable, max 160) - Target recipient email alias
+    //   - senderUserId: string or null (optional, immutable, max 120) - Sender UID
+    //   - senderUid: string or null (optional, immutable, max 120) - Sender UID alias
+    //   - senderEmail: string or null (optional, immutable, max 160) - Sender email
+    //   - senderName: string or null (optional, immutable, max 150) - Sender display name
+    //   - senderRole: string or null (optional, immutable) - 'advocate' | 'client' | 'citizen' | 'admin' | 'system'
+    //   - recipientRole: string or null (optional, immutable) - 'advocate' | 'client' | 'citizen' | 'admin' | 'all'
+    //   - receiverName: string or null (optional, immutable, max 150) - Recipient display name
+    //   - notificationType: string (required, immutable) - Notification event type
+    //   - category: string or null (optional, immutable, max 60) - Notification category tab
+    //   - type: string or null (optional, immutable, max 60) - UI type compatibility field
+    //   - targetRoles: list of strings (optional, immutable, max 10 items) - Target roles
+    //   - relatedCaseId: string or null (optional, immutable, max 300) - Related case ID
+    //   - caseId: string or null (optional, immutable, max 300) - Case ID alias
+    //   - caseNumber: string or null (optional, immutable, max 300) - Case number
+    //   - caseNo: string or null (optional, immutable, max 300) - Case number alias
+    //   - relatedConversationId: string or null (optional, immutable, max 300) - Related conversation ID
+    //   - conversationId: string or null (optional, immutable, max 300) - Conversation ID alias
+    //   - title: string (required, immutable, 1..300) - Notification title
+    //   - message: string (required, immutable, 1..3000) - Notification body
+    //   - route: string or null (optional, immutable, max 200) - In-app route target
+    //   - priority: string or null (optional, immutable) - 'low' | 'normal' | 'high' | 'urgent'
+    //   - time: string or null (optional, immutable, max 60) - Human-readable time label
+    //   - isRead: bool (required, false on create) - Read status flag
+    //   - readAt: string or timestamp or null (optional) - Read timestamp
+    //   - date: string or timestamp or null (optional, immutable, max 60) - ISO date label
+    //   - createdAt: string or timestamp (required, immutable, max 60) - Creation timestamp
+    //   - dedupeKey: string or null (optional, immutable, max 1500) - Deduplication key
+    //   - docId: string or null (optional, immutable, max 300) - Related vault document ID
+    //   - clientName: string or null (optional, immutable, max 150) - Client display name
+    //   - clientEmail: string or null (optional, immutable, max 160) - Client email
+    //   - clientUid: string or null (optional, immutable, max 120) - Client UID
+    //   - advocateName: string or null (optional, immutable, max 150) - Advocate display name
+    //   - advocateEmail: string or null (optional, immutable, max 160) - Advocate email
+    //   - advocateUid: string or null (optional, immutable, max 120) - Advocate UID
+    //   - isBroadcast: bool or null (optional, immutable, admin-only on create) - System broadcast flag
     //
     // Collection: /legal_acts/{actId}, /constitution/{articleId}, /judgments/{judgmentId}, /legal_news/{newsId}
     //
@@ -176,6 +279,27 @@ service cloud.firestore {
     // Validate optional bounded string fields (protects against DoS / Resource Exhaustion)
     function isValidOptionalString(data, field, maxLen) {
       return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validate required bounded string fields
+    function isValidRequiredString(data, field, minLen, maxLen) {
+      return (field in data) && data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen;
+    }
+
+    // Validate optional timestamp or bounded date/time string fields
+    function isValidOptionalTimestampOrString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || data[field] is timestamp || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Case-insensitive authenticated email comparison helper
+    function matchesAuthEmail(emailVal) {
+      return emailVal != null &&
+        emailVal is string &&
+        emailVal.size() > 0 &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0 &&
+        emailVal.lower() == request.auth.token.email.lower();
     }
 
     // ===============================================================
@@ -363,6 +487,9 @@ service cloud.firestore {
           'noticeClassification', 'opponentName', 'opponentAddress', 'claimAmount',
           'statutoryCurePeriod', 'factualNarrative', 'draftContent', 'refNo',
           'noticeStatus', 'createdAt', 'updatedAt', 'sentAt', 'title', 'isLegalNotice',
+          // Share with Client / PDF delivery fields
+          'pdfUrl', 'fileUrl', 'fileURL', 'storagePath', 'fileName', 'size', 'type',
+          'sharingStatus', 'sharedAt', 'deliveredAt', 'deliveryMethod',
           // Compatibility fields for shared documents bridging
           'status', 'classification', 'date', 'court', 'sharedBy', 'isSharedWithClient', 'encrypted'
         ]) &&
@@ -373,6 +500,17 @@ service cloud.firestore {
         (!('status' in data) || data.status == null || data.status in [
           'draft', 'reviewed', 'sent_to_client', 'Draft', 'Reviewed', 'Sent to Client'
         ]) &&
+        (!('sharingStatus' in data) || data.sharingStatus == null || data.sharingStatus in [
+          'Not Shared', 'Shared', 'Delivered'
+        ]) &&
+        // Require non-empty clientUid whenever the notice is being shared with a client
+        (
+          !(
+            (('noticeStatus' in data) && data.noticeStatus == 'sent_to_client') ||
+            (('sharingStatus' in data) && data.sharingStatus in ['Shared', 'Delivered'])
+          ) ||
+          isValidRequiredString(data, 'clientUid', 1, 100)
+        ) &&
         // String bounds & type constraints (DoS / Resource Exhaustion prevention)
         isValidOptionalString(data, 'id', 100) &&
         isValidOptionalString(data, 'noticeId', 100) &&
@@ -401,6 +539,15 @@ service cloud.firestore {
         isValidOptionalString(data, 'court', 150) &&
         isValidOptionalString(data, 'date', 50) &&
         isValidOptionalString(data, 'sharedBy', 50) &&
+        isValidOptionalString(data, 'pdfUrl', 2000) &&
+        isValidOptionalString(data, 'fileUrl', 2000) &&
+        isValidOptionalString(data, 'fileURL', 2000) &&
+        isValidOptionalString(data, 'storagePath', 500) &&
+        isValidOptionalString(data, 'fileName', 300) &&
+        isValidOptionalString(data, 'type', 120) &&
+        isValidOptionalString(data, 'deliveryMethod', 100) &&
+        // File size: bounded string or non-negative number
+        (!('size' in data) || data.size == null || (data.size is string && data.size.size() <= 60) || (data.size is number && data.size >= 0)) &&
         // Boolean type validation
         (!('isLegalNotice' in data) || data.isLegalNotice == null || data.isLegalNotice is bool) &&
         (!('isSharedWithClient' in data) || data.isSharedWithClient == null || data.isSharedWithClient is bool) &&
@@ -408,7 +555,9 @@ service cloud.firestore {
         // Timestamp fields
         (!('createdAt' in data) || data.createdAt == null || data.createdAt is string || data.createdAt is timestamp) &&
         (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is string || data.updatedAt is timestamp) &&
-        (!('sentAt' in data) || data.sentAt == null || data.sentAt is string || data.sentAt is timestamp)
+        (!('sentAt' in data) || data.sentAt == null || data.sentAt is string || data.sentAt is timestamp) &&
+        isValidOptionalTimestampOrString(data, 'sharedAt', 60) &&
+        isValidOptionalTimestampOrString(data, 'deliveredAt', 60)
       );
     }
 
@@ -427,10 +576,10 @@ service cloud.firestore {
     // Verify assigned Advocate updates while enforcing advocate identity and immutable fields
     function canAdvocateUpdateNotice() {
       return (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) &&
-        (!('advocateUid' in resource.data) || request.resource.data.advocateUid == resource.data.advocateUid) &&
-        (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
-        (!('noticeId' in resource.data) || request.resource.data.noticeId == resource.data.noticeId) &&
-        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+        (!('advocateUid' in resource.data) || (('advocateUid' in request.resource.data) && request.resource.data.advocateUid == resource.data.advocateUid)) &&
+        (!('id' in resource.data) || (('id' in request.resource.data) && request.resource.data.id == resource.data.id)) &&
+        (!('noticeId' in resource.data) || (('noticeId' in request.resource.data) && request.resource.data.noticeId == resource.data.noticeId)) &&
+        (!('createdAt' in resource.data) || (('createdAt' in request.resource.data) && request.resource.data.createdAt == resource.data.createdAt));
     }
 
     // Update rule validator: enforces advocate permissions and schema validity (eliminates Update Bypass)
@@ -442,13 +591,14 @@ service cloud.firestore {
         );
     }
 
-    // Deletion permissions: Assigned Advocate (only before sending to client) or Admin
+    // Deletion permissions: Assigned Advocate (only before sending/sharing with client) or Admin
     function canDeleteNotice() {
       return isAuthenticated() && (
         isAdmin() ||
         (
           (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) &&
-          (!('noticeStatus' in resource.data) || resource.data.noticeStatus != 'sent_to_client')
+          (!('noticeStatus' in resource.data) || resource.data.noticeStatus != 'sent_to_client') &&
+          (!('sharingStatus' in resource.data) || !(resource.data.sharingStatus in ['Shared', 'Delivered']))
         )
       );
     }
@@ -530,6 +680,525 @@ service cloud.firestore {
     }
 
     // ===============================================================
+    // Notifications Domain Helpers & Validators (/notifications)
+    // ===============================================================
+
+    // Check if the authenticated user is the target recipient of the notification
+    function isNotificationRecipient(data) {
+      return isAuthenticated() && (
+        (('recipientUserId' in data) && data.recipientUserId != null && data.recipientUserId == request.auth.uid) ||
+        (('receiverUid' in data) && data.receiverUid != null && data.receiverUid == request.auth.uid) ||
+        (('userId' in data) && data.userId != null && data.userId == request.auth.uid) ||
+        (('recipientEmail' in data) && matchesAuthEmail(data.recipientEmail)) ||
+        (('receiverEmail' in data) && matchesAuthEmail(data.receiverEmail))
+      );
+    }
+
+    // Comprehensive Domain Validator for /notifications/{notificationId}
+    function isValidNotification(data) {
+      return (
+        // Strict schema: allow only documented canonical + UI metadata fields
+        data.keys().hasOnly([
+          'notificationId', 'id', 'recipientUserId', 'receiverUid', 'userId',
+          'recipientEmail', 'receiverEmail', 'senderUserId', 'senderUid',
+          'senderEmail', 'senderName', 'senderRole', 'recipientRole',
+          'receiverName', 'notificationType', 'category', 'type', 'targetRoles',
+          'relatedCaseId', 'caseId', 'caseNumber', 'caseNo',
+          'relatedConversationId', 'conversationId', 'title', 'message',
+          'route', 'priority', 'time', 'isRead', 'readAt', 'date',
+          'createdAt', 'dedupeKey', 'docId', 'clientName', 'clientEmail',
+          'clientUid', 'advocateName', 'advocateEmail', 'advocateUid', 'isBroadcast'
+        ]) &&
+        // Required core fields
+        isValidRequiredString(data, 'id', 1, 120) &&
+        isValidRequiredString(data, 'notificationId', 1, 120) &&
+        isValidRequiredString(data, 'title', 1, 300) &&
+        isValidRequiredString(data, 'message', 1, 3000) &&
+        isValidRequiredString(data, 'notificationType', 1, 60) &&
+        data.notificationType in [
+          'case_update', 'hearing_update', 'consultation_request', 'consultation_status',
+          'legal_notice', 'document_upload', 'document_status', 'payment',
+          'message', 'legal_aid', 'system', 'general', 'appointment', 'reminder', 'alert'
+        ] &&
+        ('isRead' in data) && data.isRead is bool &&
+        ('createdAt' in data) && (
+          data.createdAt is timestamp ||
+          (data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 60)
+        ) &&
+        // Role & enum constraints
+        (!('senderRole' in data) || data.senderRole == null || data.senderRole in [
+          'advocate', 'client', 'citizen', 'admin', 'system',
+          'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN', 'SYSTEM'
+        ]) &&
+        (!('recipientRole' in data) || data.recipientRole == null || data.recipientRole in [
+          'advocate', 'client', 'citizen', 'admin', 'all',
+          'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN', 'ALL'
+        ]) &&
+        (!('targetRoles' in data) || data.targetRoles == null || (
+          data.targetRoles is list &&
+          data.targetRoles.size() >= 1 &&
+          data.targetRoles.size() <= 10 &&
+          data.targetRoles.hasOnly([
+            'advocate', 'client', 'citizen', 'admin', 'all',
+            'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN', 'ALL'
+          ])
+        )) &&
+        (!('priority' in data) || data.priority == null || data.priority in [
+          'low', 'normal', 'high', 'urgent'
+        ]) &&
+        // Bounded string fields (DoS / Resource Exhaustion prevention)
+        isValidOptionalString(data, 'recipientUserId', 120) &&
+        isValidOptionalString(data, 'receiverUid', 120) &&
+        isValidOptionalString(data, 'userId', 120) &&
+        isValidOptionalString(data, 'recipientEmail', 160) &&
+        isValidOptionalString(data, 'receiverEmail', 160) &&
+        isValidOptionalString(data, 'senderUserId', 120) &&
+        isValidOptionalString(data, 'senderUid', 120) &&
+        isValidOptionalString(data, 'senderEmail', 160) &&
+        isValidOptionalString(data, 'senderName', 150) &&
+        isValidOptionalString(data, 'receiverName', 150) &&
+        isValidOptionalString(data, 'category', 60) &&
+        isValidOptionalString(data, 'type', 60) &&
+        isValidOptionalString(data, 'relatedCaseId', 300) &&
+        isValidOptionalString(data, 'caseId', 300) &&
+        isValidOptionalString(data, 'caseNumber', 300) &&
+        isValidOptionalString(data, 'caseNo', 300) &&
+        isValidOptionalString(data, 'relatedConversationId', 300) &&
+        isValidOptionalString(data, 'conversationId', 300) &&
+        isValidOptionalString(data, 'route', 200) &&
+        isValidOptionalString(data, 'time', 60) &&
+        isValidOptionalString(data, 'dedupeKey', 1500) &&
+        isValidOptionalString(data, 'docId', 300) &&
+        isValidOptionalString(data, 'clientName', 150) &&
+        isValidOptionalString(data, 'clientEmail', 160) &&
+        isValidOptionalString(data, 'clientUid', 120) &&
+        isValidOptionalString(data, 'advocateName', 150) &&
+        isValidOptionalString(data, 'advocateEmail', 160) &&
+        isValidOptionalString(data, 'advocateUid', 120) &&
+        // Boolean & timestamp fields
+        (!('isBroadcast' in data) || data.isBroadcast == null || data.isBroadcast is bool) &&
+        isValidOptionalTimestampOrString(data, 'readAt', 60) &&
+        isValidOptionalTimestampOrString(data, 'date', 60)
+      );
+    }
+
+    // Create rule validator: enforces sender identity, unread initial state, and admin-only system broadcasts
+    function isValidNotificationCreate() {
+      return isAuthenticated() &&
+        isValidNotification(request.resource.data) &&
+        request.resource.data.isRead == false &&
+        (!('readAt' in request.resource.data) || request.resource.data.readAt == null) &&
+        (
+          isAdmin() ||
+          (
+            ('senderUserId' in request.resource.data) &&
+            request.resource.data.senderUserId == request.auth.uid &&
+            (!('senderUid' in request.resource.data) || request.resource.data.senderUid == null || request.resource.data.senderUid == request.auth.uid) &&
+            (!('isBroadcast' in request.resource.data) || request.resource.data.isBroadcast == null || request.resource.data.isBroadcast == false) &&
+            request.resource.data.notificationType != 'system' &&
+            (!('senderRole' in request.resource.data) || request.resource.data.senderRole == null || !(request.resource.data.senderRole in ['admin', 'ADMIN', 'system', 'SYSTEM']))
+          )
+        );
+    }
+
+    // Update rule validator: recipient or admin may ONLY toggle isRead / readAt (all identity & payload fields immutable)
+    function isValidNotificationUpdate() {
+      return isAuthenticated() &&
+        isValidNotification(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt']) &&
+        (isNotificationRecipient(resource.data) || isAdmin());
+    }
+
+    // ===============================================================
+    // Messages Domain Helpers & Validators (/messages)
+    // ===============================================================
+
+    // Check if the authenticated user is a participant in the direct message
+    function isMessageParticipant(data) {
+      return isAuthenticated() && (
+        (('senderUid' in data) && data.senderUid != null && data.senderUid == request.auth.uid) ||
+        (('receiverUid' in data) && data.receiverUid != null && data.receiverUid == request.auth.uid) ||
+        (('clientUid' in data) && data.clientUid != null && data.clientUid == request.auth.uid) ||
+        (('advocateUid' in data) && data.advocateUid != null && data.advocateUid == request.auth.uid) ||
+        (('senderEmail' in data) && matchesAuthEmail(data.senderEmail)) ||
+        (('receiverEmail' in data) && matchesAuthEmail(data.receiverEmail)) ||
+        (('clientEmail' in data) && matchesAuthEmail(data.clientEmail)) ||
+        (('advocateEmail' in data) && matchesAuthEmail(data.advocateEmail))
+      );
+    }
+
+    // Validate nested attachment metadata on messages (prevents DoS / arbitrary payload injection)
+    function isValidMessageAttachment(att) {
+      return att == null || (
+        att is map &&
+        att.keys().hasOnly([
+          'name', 'fileName', 'url', 'downloadUrl', 'fileId', 'storagePath',
+          'size', 'fileSize', 'sizeFormatted', 'type', 'fileType', 'uploadedAt', 'dataUrl'
+        ]) &&
+        isValidOptionalString(att, 'name', 300) &&
+        isValidOptionalString(att, 'fileName', 300) &&
+        isValidOptionalString(att, 'url', 2000) &&
+        isValidOptionalString(att, 'downloadUrl', 2000) &&
+        isValidOptionalString(att, 'fileId', 160) &&
+        isValidOptionalString(att, 'storagePath', 500) &&
+        isValidOptionalString(att, 'sizeFormatted', 60) &&
+        isValidOptionalString(att, 'type', 120) &&
+        isValidOptionalString(att, 'fileType', 120) &&
+        isValidOptionalString(att, 'dataUrl', 2000) &&
+        isValidOptionalTimestampOrString(att, 'uploadedAt', 60) &&
+        (!('size' in att) || att.size == null || (att.size is number && att.size >= 0)) &&
+        (!('fileSize' in att) || att.fileSize == null || (att.fileSize is number && att.fileSize >= 0))
+      );
+    }
+
+    // Comprehensive Domain Validator for /messages/{messageId}
+    function isValidMessage(data) {
+      return (
+        // Strict schema: allow only documented message fields
+        data.keys().hasOnly([
+          'id', 'senderUid', 'senderId', 'receiverUid', 'senderEmail', 'receiverEmail',
+          'senderName', 'receiverName', 'conversationId', 'senderRole', 'receiverRole',
+          'partyRole', 'clientEmail', 'clientName', 'clientUid', 'advocateEmail',
+          'advocateName', 'advocateUid', 'caseId', 'caseNumber', 'timestamp',
+          'createdAt', 'text', 'attachment', 'fileUrl', 'fileName', 'fileType',
+          'fileSize', 'status', 'isRead', 'readAt'
+        ]) &&
+        // Required core fields
+        isValidRequiredString(data, 'id', 1, 120) &&
+        isValidRequiredString(data, 'senderUid', 1, 120) &&
+        isValidRequiredString(data, 'conversationId', 1, 200) &&
+        isValidRequiredString(data, 'senderRole', 1, 30) &&
+        data.senderRole in ['advocate', 'client', 'citizen', 'admin', 'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN'] &&
+        ('text' in data) && data.text is string && data.text.size() <= 10000 &&
+        ('isRead' in data) && data.isRead is bool &&
+        ('status' in data) && data.status in ['sent', 'delivered', 'read'] &&
+        ('createdAt' in data) && (
+          data.createdAt is timestamp ||
+          (data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 60)
+        ) &&
+        // Require non-empty text OR attachment/fileUrl
+        (
+          data.text.size() > 0 ||
+          (('attachment' in data) && data.attachment != null) ||
+          (('fileUrl' in data) && data.fileUrl is string && data.fileUrl.size() > 0)
+        ) &&
+        // Role & bounded string fields
+        (!('receiverRole' in data) || data.receiverRole == null || data.receiverRole in [
+          'advocate', 'client', 'citizen', 'admin', 'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN'
+        ]) &&
+        (!('partyRole' in data) || data.partyRole == null || data.partyRole in [
+          'advocate', 'client', 'citizen', 'admin', 'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN'
+        ]) &&
+        isValidOptionalString(data, 'senderId', 120) &&
+        isValidOptionalString(data, 'receiverUid', 120) &&
+        isValidOptionalString(data, 'senderEmail', 160) &&
+        isValidOptionalString(data, 'receiverEmail', 160) &&
+        isValidOptionalString(data, 'senderName', 150) &&
+        isValidOptionalString(data, 'receiverName', 150) &&
+        isValidOptionalString(data, 'clientEmail', 160) &&
+        isValidOptionalString(data, 'clientName', 150) &&
+        isValidOptionalString(data, 'clientUid', 120) &&
+        isValidOptionalString(data, 'advocateEmail', 160) &&
+        isValidOptionalString(data, 'advocateName', 150) &&
+        isValidOptionalString(data, 'advocateUid', 120) &&
+        isValidOptionalString(data, 'caseId', 120) &&
+        isValidOptionalString(data, 'caseNumber', 120) &&
+        isValidOptionalTimestampOrString(data, 'timestamp', 80) &&
+        isValidOptionalTimestampOrString(data, 'readAt', 60) &&
+        isValidOptionalString(data, 'fileUrl', 2000) &&
+        isValidOptionalString(data, 'fileName', 300) &&
+        isValidOptionalString(data, 'fileType', 120) &&
+        (!('fileSize' in data) || data.fileSize == null || (data.fileSize is number && data.fileSize >= 0)) &&
+        (!('attachment' in data) || isValidMessageAttachment(data.attachment))
+      );
+    }
+
+    // Create rule validator: sender must match auth UID (or admin), unread initial state
+    function isValidMessageCreate() {
+      return isAuthenticated() &&
+        isValidMessage(request.resource.data) &&
+        (
+          isAdmin() ||
+          (
+            request.resource.data.senderUid == request.auth.uid &&
+            (!('senderId' in request.resource.data) || request.resource.data.senderId == null || request.resource.data.senderId == request.auth.uid) &&
+            request.resource.data.isRead == false &&
+            request.resource.data.status in ['sent', 'delivered'] &&
+            (!('readAt' in request.resource.data) || request.resource.data.readAt == null)
+          )
+        );
+    }
+
+    // Update rule validator: participants or admin may ONLY update read receipts (isRead, status, readAt)
+    function isValidMessageUpdate() {
+      return isAuthenticated() &&
+        isValidMessage(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'status', 'readAt']) &&
+        (isMessageParticipant(resource.data) || isAdmin());
+    }
+
+    // ===============================================================
+    // Documents Domain Helpers & Validators (/documents)
+    // ===============================================================
+
+    // Check if document is confidential, an unreviewed draft, or explicitly unshared with client
+    function isDocumentRestrictedFromClient(data) {
+      return (('isConfidential' in data) && data.isConfidential == true) ||
+        (('noticeStatus' in data) && data.noticeStatus == 'draft') ||
+        (('isSharedWithClient' in data) && data.isSharedWithClient == false) ||
+        (('sharingStatus' in data) && data.sharingStatus == 'Not Shared');
+    }
+
+    // Check if authenticated user is the uploader or canonical owner of the document
+    function isDocumentUploader(data) {
+      return isAuthenticated() && (
+        (('uploadedByUserId' in data) && data.uploadedByUserId != null && data.uploadedByUserId == request.auth.uid) ||
+        (('ownerId' in data) && data.ownerId != null && data.ownerId == request.auth.uid)
+      );
+    }
+
+    // Check if authenticated user is the assigned Advocate for the document (read)
+    function isDocumentAdvocate(data) {
+      return isAuthenticated() && (
+        (('advocateUid' in data) && data.advocateUid != null && data.advocateUid == request.auth.uid) ||
+        (('advocateId' in data) && data.advocateId != null && data.advocateId == request.auth.uid) ||
+        (('sharedWithAdvocateId' in data) && data.sharedWithAdvocateId != null && data.sharedWithAdvocateId == request.auth.uid)
+      );
+    }
+
+    // Check if authenticated user is the assigned Advocate permitted to update/delete the document
+    function isDocumentUpdateAdvocate(data) {
+      return isAuthenticated() && (
+        (('advocateUid' in data) && data.advocateUid != null && data.advocateUid == request.auth.uid) ||
+        (('advocateId' in data) && data.advocateId != null && data.advocateId == request.auth.uid)
+      );
+    }
+
+    // Check if authenticated user is the assigned Client for the document
+    function isDocumentClient(data) {
+      return isAuthenticated() && (
+        (('clientUid' in data) && data.clientUid != null && data.clientUid == request.auth.uid) ||
+        (('clientId' in data) && data.clientId != null && data.clientId == request.auth.uid) ||
+        (('clientEmail' in data) && data.clientEmail != null && ('email' in request.auth.token) && (
+          data.clientEmail == request.auth.token.email ||
+          matchesAuthEmail(data.clientEmail)
+        ))
+      );
+    }
+
+    // Check if authenticated user is an explicitly authorized Citizen after a legal case is created
+    function isDocumentAuthorizedCitizen(data) {
+      return isAuthenticated() &&
+        ('citizenId' in data) &&
+        data.citizenId != null &&
+        data.citizenId == request.auth.uid &&
+        (
+          (('caseId' in data) && data.caseId is string && data.caseId.size() > 0) ||
+          (('caseNumber' in data) && data.caseNumber is string && data.caseNumber.size() > 0)
+        ) &&
+        ('accessPermissions' in data) &&
+        data.accessPermissions is map &&
+        data.accessPermissions.get('citizenAccessAllowed', false) == true &&
+        !isDocumentRestrictedFromClient(data);
+    }
+
+    // Check if authenticated user is explicitly listed in accessPermissions.allowedUserIds
+    function isDocumentAllowedUser(data) {
+      return isAuthenticated() &&
+        ('accessPermissions' in data) &&
+        data.accessPermissions is map &&
+        ('allowedUserIds' in data.accessPermissions) &&
+        data.accessPermissions.allowedUserIds is list &&
+        request.auth.uid in data.accessPermissions.allowedUserIds &&
+        (
+          isDocumentAdvocate(data) ||
+          isDocumentUploader(data) ||
+          (
+            !isDocumentRestrictedFromClient(data) &&
+            (!('citizenId' in data) || data.citizenId != request.auth.uid || data.accessPermissions.get('citizenAccessAllowed', false) == true)
+          )
+        );
+    }
+
+    // Read access policy for /documents/{docId}
+    function canReadDocument(data) {
+      return isAuthenticated() && (
+        isAdmin() ||
+        isDocumentUploader(data) ||
+        isDocumentAdvocate(data) ||
+        (isDocumentClient(data) && !isDocumentRestrictedFromClient(data)) ||
+        isDocumentAuthorizedCitizen(data) ||
+        isDocumentAllowedUser(data)
+      );
+    }
+
+    // Validate nested accessPermissions map on documents
+    function isValidDocumentAccessPermissions(perms) {
+      return perms == null || (
+        perms is map &&
+        perms.keys().hasOnly([
+          'advocateId', 'clientId', 'citizenId', 'uploadedByUserId',
+          'allowedUserIds', 'clientAccessAllowed', 'citizenAccessAllowed'
+        ]) &&
+        isValidOptionalString(perms, 'advocateId', 120) &&
+        isValidOptionalString(perms, 'clientId', 120) &&
+        isValidOptionalString(perms, 'citizenId', 120) &&
+        isValidOptionalString(perms, 'uploadedByUserId', 120) &&
+        (!('clientAccessAllowed' in perms) || perms.clientAccessAllowed == null || perms.clientAccessAllowed is bool) &&
+        (!('citizenAccessAllowed' in perms) || perms.citizenAccessAllowed == null || perms.citizenAccessAllowed is bool) &&
+        (!('allowedUserIds' in perms) || perms.allowedUserIds == null || (
+          perms.allowedUserIds is list &&
+          perms.allowedUserIds.size() <= 20
+        ))
+      );
+    }
+
+    // Comprehensive Domain Validator for /documents/{docId}
+    function isValidDocument(data) {
+      return (
+        // Strict schema: allow only documented canonical + application metadata fields
+        data.keys().hasOnly([
+          'id', 'documentId', 'title', 'documentTitle', 'category', 'classification',
+          'uploadedByUserId', 'uploadedByRole', 'ownerId', 'sharedBy',
+          'advocateId', 'advocateUid', 'sharedWithAdvocateId', 'advocateEmail',
+          'advocateName', 'advocateBarEnrolment',
+          'clientId', 'clientUid', 'clientEmail', 'clientName',
+          'citizenId', 'citizenUid', 'caseId', 'caseNumber',
+          'fileUrl', 'fileURL', 'pdfUrl', 'storagePath', 'fileName', 'size', 'type',
+          'checksum', 'encrypted', 'status', 'noticeStatus', 'sharingStatus',
+          'isSharedWithClient', 'isConfidential', 'isLegalNotice',
+          'refNo', 'opponentName', 'opponentAddress', 'claimAmount',
+          'statutoryCurePeriod', 'factualNarrative',
+          'date', 'court', 'description', 'reviewRemarks', 'reviewedAt',
+          'sharedAt', 'deliveredAt', 'deliveryMethod',
+          'createdAt', 'updatedAt', 'accessPermissions'
+        ]) &&
+        // Require a valid bounded document title
+        (isValidRequiredString(data, 'title', 1, 300) || isValidRequiredString(data, 'documentTitle', 1, 300)) &&
+        // Bounded string fields (DoS / Resource Exhaustion prevention)
+        isValidOptionalString(data, 'id', 120) &&
+        isValidOptionalString(data, 'documentId', 120) &&
+        isValidOptionalString(data, 'title', 300) &&
+        isValidOptionalString(data, 'documentTitle', 300) &&
+        isValidOptionalString(data, 'category', 120) &&
+        isValidOptionalString(data, 'classification', 120) &&
+        isValidOptionalString(data, 'uploadedByUserId', 120) &&
+        isValidOptionalString(data, 'ownerId', 120) &&
+        isValidOptionalString(data, 'advocateId', 120) &&
+        isValidOptionalString(data, 'advocateUid', 120) &&
+        isValidOptionalString(data, 'sharedWithAdvocateId', 120) &&
+        isValidOptionalString(data, 'advocateEmail', 160) &&
+        isValidOptionalString(data, 'advocateName', 150) &&
+        isValidOptionalString(data, 'advocateBarEnrolment', 100) &&
+        isValidOptionalString(data, 'clientId', 120) &&
+        isValidOptionalString(data, 'clientUid', 120) &&
+        isValidOptionalString(data, 'clientEmail', 160) &&
+        isValidOptionalString(data, 'clientName', 150) &&
+        isValidOptionalString(data, 'citizenId', 120) &&
+        isValidOptionalString(data, 'citizenUid', 120) &&
+        isValidOptionalString(data, 'caseId', 120) &&
+        isValidOptionalString(data, 'caseNumber', 120) &&
+        isValidOptionalString(data, 'fileUrl', 2000) &&
+        isValidOptionalString(data, 'fileURL', 2000) &&
+        isValidOptionalString(data, 'pdfUrl', 2000) &&
+        isValidOptionalString(data, 'storagePath', 500) &&
+        isValidOptionalString(data, 'fileName', 300) &&
+        isValidOptionalString(data, 'type', 120) &&
+        isValidOptionalString(data, 'checksum', 256) &&
+        isValidOptionalString(data, 'status', 60) &&
+        isValidOptionalString(data, 'refNo', 120) &&
+        isValidOptionalString(data, 'opponentName', 160) &&
+        isValidOptionalString(data, 'opponentAddress', 500) &&
+        isValidOptionalString(data, 'claimAmount', 100) &&
+        isValidOptionalString(data, 'statutoryCurePeriod', 100) &&
+        isValidOptionalString(data, 'factualNarrative', 15000) &&
+        isValidOptionalString(data, 'court', 200) &&
+        isValidOptionalString(data, 'description', 5000) &&
+        isValidOptionalString(data, 'reviewRemarks', 2000) &&
+        isValidOptionalString(data, 'deliveryMethod', 100) &&
+        // Role & status enum constraints
+        (!('uploadedByRole' in data) || data.uploadedByRole == null || data.uploadedByRole in [
+          'advocate', 'client', 'citizen', 'admin', 'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN'
+        ]) &&
+        (!('sharedBy' in data) || data.sharedBy == null || data.sharedBy in [
+          'advocate', 'client', 'citizen', 'admin', 'ADVOCATE', 'CLIENT', 'CITIZEN', 'ADMIN'
+        ]) &&
+        (!('noticeStatus' in data) || data.noticeStatus == null || data.noticeStatus in [
+          'draft', 'reviewed', 'sent_to_client'
+        ]) &&
+        (!('sharingStatus' in data) || data.sharingStatus == null || data.sharingStatus in [
+          'Not Shared', 'Shared', 'Delivered'
+        ]) &&
+        // File size: bounded string or non-negative number
+        (!('size' in data) || data.size == null || (data.size is string && data.size.size() <= 60) || (data.size is number && data.size >= 0)) &&
+        // Boolean flags
+        (!('encrypted' in data) || data.encrypted == null || data.encrypted is bool) &&
+        (!('isSharedWithClient' in data) || data.isSharedWithClient == null || data.isSharedWithClient is bool) &&
+        (!('isConfidential' in data) || data.isConfidential == null || data.isConfidential is bool) &&
+        (!('isLegalNotice' in data) || data.isLegalNotice == null || data.isLegalNotice is bool) &&
+        // Date & timestamp fields
+        isValidOptionalTimestampOrString(data, 'date', 60) &&
+        isValidOptionalTimestampOrString(data, 'reviewedAt', 60) &&
+        isValidOptionalTimestampOrString(data, 'sharedAt', 60) &&
+        isValidOptionalTimestampOrString(data, 'deliveredAt', 60) &&
+        isValidOptionalTimestampOrString(data, 'createdAt', 60) &&
+        isValidOptionalTimestampOrString(data, 'updatedAt', 60) &&
+        // Nested accessPermissions map validation
+        (!('accessPermissions' in data) || isValidDocumentAccessPermissions(data.accessPermissions))
+      );
+    }
+
+    // Create rule validator: enforces creator identity and document schema
+    function isValidDocumentCreate() {
+      return isAuthenticated() &&
+        isValidDocument(request.resource.data) && (
+          isAdmin() ||
+          (
+            ('uploadedByUserId' in request.resource.data) &&
+            request.resource.data.uploadedByUserId == request.auth.uid &&
+            (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
+          )
+        );
+    }
+
+    // Verify authorized non-admin updates while preserving immutable ownership & identity keys
+    function canUpdateDocument() {
+      return (
+        isDocumentUploader(resource.data) ||
+        isDocumentUpdateAdvocate(resource.data)
+      ) &&
+      (
+        (!('uploadedByUserId' in resource.data) && (!('uploadedByUserId' in request.resource.data) || request.resource.data.uploadedByUserId == request.auth.uid)) ||
+        (('uploadedByUserId' in resource.data) && ('uploadedByUserId' in request.resource.data) && request.resource.data.uploadedByUserId == resource.data.uploadedByUserId)
+      ) &&
+      (
+        (!('ownerId' in resource.data) && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)) ||
+        (('ownerId' in resource.data) && ('ownerId' in request.resource.data) && request.resource.data.ownerId == resource.data.ownerId)
+      ) &&
+      (!('documentId' in resource.data) || (('documentId' in request.resource.data) && request.resource.data.documentId == resource.data.documentId)) &&
+      (!('id' in resource.data) || (('id' in request.resource.data) && request.resource.data.id == resource.data.id)) &&
+      (!('createdAt' in resource.data) || (('createdAt' in request.resource.data) && request.resource.data.createdAt == resource.data.createdAt));
+    }
+
+    // Update rule validator: enforces authorization, immutable keys, and schema validity (eliminates Update Bypass)
+    function isValidDocumentUpdate() {
+      return isAuthenticated() &&
+        isValidDocument(request.resource.data) && (
+          isAdmin() ||
+          canUpdateDocument()
+        );
+    }
+
+    // Delete access policy: Admin, uploader/owner, or assigned Advocate
+    function canDeleteDocument() {
+      return isAuthenticated() && (
+        isAdmin() ||
+        isDocumentUploader(resource.data) ||
+        isDocumentUpdateAdvocate(resource.data)
+      );
+    }
+
+    // ===============================================================
     // Collection Match Rules
     // ===============================================================
 
@@ -563,34 +1232,30 @@ service cloud.firestore {
       }
     }
 
-    // 3. Encrypted Legal Documents Vault
+    // 3. Encrypted Legal Documents Vault (Strict user-specific and role-based isolation)
     match /documents/{docId} {
-      allow read: if isAuthenticated() && (
-        (('clientUid' in resource.data) && resource.data.clientUid == request.auth.uid) ||
-        (('clientEmail' in resource.data) && resource.data.clientEmail != null && ('email' in request.auth.token) && resource.data.clientEmail == request.auth.token.email) ||
-        (('ownerId' in resource.data) && resource.data.ownerId == request.auth.uid) ||
-        (('sharedWithAdvocateId' in resource.data) && resource.data.sharedWithAdvocateId == request.auth.uid) ||
-        (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) ||
-        isAdmin()
-      );
-      allow create: if isAuthenticated();
-      allow update: if (('ownerId' in resource.data) && isOwner(resource.data.ownerId)) ||
-                       (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) ||
-                       isAdmin();
-      allow delete: if (('ownerId' in resource.data) && isOwner(resource.data.ownerId)) ||
-                       (('advocateUid' in resource.data) && resource.data.advocateUid == request.auth.uid) ||
-                       isAdmin();
+      allow read: if canReadDocument(resource.data);
+      allow create: if isValidDocumentCreate();
+      allow update: if isValidDocumentUpdate();
+      allow delete: if canDeleteDocument();
     }
 
     // 3.1. Statutory Legal Notices Collection
     match /notices/{noticeId} {
       // READ:
       // - Assigned Advocate can read their notices (by advocateUid or advocateEmail)
-      // - Assigned Client can read ONLY IF the notice status is 'sent_to_client' (unreviewed drafts are strictly hidden from clients)
+      // - Assigned Client can read ONLY IF explicitly shared (sharingStatus in ['Shared', 'Delivered'] or noticeStatus == 'sent_to_client') and not explicitly hidden (isSharedWithClient != false)
       // - Admin can read all
       allow read: if isAuthenticated() && (
         isNoticeAdvocate(resource.data) ||
-        (isNoticeClient(resource.data) && (('noticeStatus' in resource.data) && resource.data.noticeStatus == 'sent_to_client')) ||
+        (
+          isNoticeClient(resource.data) &&
+          (
+            (('sharingStatus' in resource.data) && resource.data.sharingStatus in ['Shared', 'Delivered']) ||
+            (('noticeStatus' in resource.data) && resource.data.noticeStatus == 'sent_to_client')
+          ) &&
+          !('isSharedWithClient' in resource.data && resource.data.isSharedWithClient == false)
+        ) ||
         isAdmin()
       );
 
@@ -600,7 +1265,7 @@ service cloud.firestore {
       // UPDATE: Assigned Advocate or Admin (with schema validation & immutable key preservation)
       allow update: if isValidNoticeUpdate();
 
-      // DELETE: Assigned Advocate (only if noticeStatus != 'sent_to_client') or Admin
+      // DELETE: Assigned Advocate (only before sending/sharing with client) or Admin
       allow delete: if canDeleteNotice();
     }
 
@@ -655,7 +1320,13 @@ service cloud.firestore {
 
     // Direct Root Level Messages for real-time 2-way Client-Counsel communication
     match /messages/{messageId} {
-      allow read, write: if true;
+      allow read: if isAuthenticated() && (
+        isMessageParticipant(resource.data) ||
+        isAdmin()
+      );
+      allow create: if isValidMessageCreate();
+      allow update: if isValidMessageUpdate();
+      allow delete: if isAdmin();
     }
 
     // Direct Root Level Chat Files and Chunks for real-time file sharing
@@ -705,6 +1376,21 @@ service cloud.firestore {
       allow create: if isValidContactInquiry(request.resource.data);
       allow update: if false;
       allow delete: if isAdmin();
+    }
+
+    // 9. Real-Time User & System Notifications Collection
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        isNotificationRecipient(resource.data) ||
+        (('isBroadcast' in resource.data) && resource.data.isBroadcast == true)
+      );
+      allow create: if isValidNotificationCreate();
+      allow update: if isValidNotificationUpdate();
+      allow delete: if isAuthenticated() && (
+        isNotificationRecipient(resource.data) ||
+        isAdmin()
+      );
     }
   }
 }

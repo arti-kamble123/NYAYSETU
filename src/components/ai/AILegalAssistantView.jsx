@@ -401,7 +401,13 @@ export default function AILegalAssistantView({ onBackToDashboard }) {
               type="button"
               className="ai-input-icon-btn"
               onClick={() => {
-                setInputText(currentLocale === 'mr' ? 'कलम ४८० बीएनएसएस अंतर्गत जामिनाच्या तरतुदी काय आहेत?' : 'What are the bail provisions under Section 480 BNSS?');
+                setInputText(
+                  currentLocale === 'hi'
+                    ? 'धारा 480 BNSS के तहत जमानत के प्रावधान क्या हैं?'
+                    : currentLocale === 'mr'
+                    ? 'कलम ४८० बीएनएसएस अंतर्गत जामिनाच्या तरतुदी काय आहेत?'
+                    : 'What are the bail provisions under Section 480 BNSS?'
+                );
               }}
               title="Voice Input (Speech-to-Text)"
               aria-label="Voice Input"

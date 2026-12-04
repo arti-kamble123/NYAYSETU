@@ -13,9 +13,11 @@ import {
   updateDoc,
   deleteDoc,
   onSnapshot,
+  query,
+  where,
 } from 'firebase/firestore';
 import { ref, uploadBytes, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { db, storage } from '../firebase.js';
+import { db, storage, auth } from '../firebase.js';
 import { SEED_ADVOCATES, SEED_CLIENTS, SEED_CITIZENS, saveClient } from './adminService.js';
 
 // Storage Keys
@@ -38,22 +40,393 @@ export const DATA_CHANGE_EVENT = 'nyaysetu_data_sync';
 // In-memory cache to debounce and prevent duplicate message submissions within 2.5s
 const recentSendCache = new Map();
 
+// Identify legacy hardcoded dummy seed messages so they are excluded without touching real user messages
+const isLegacySeedMessage = (m) => {
+  if (!m) return false;
+  return (
+    (m.id === 'msg-1' || m.id === 'msg-2') &&
+    m.conversationId === 'conv_usr_adv_1_usr_client_demo' &&
+    (m.senderUid === 'usr_adv_1' || m.senderUid === 'usr_client_demo')
+  );
+};
+
+// Identify legacy dummy/seed notifications so they never inflate unread counts for real users
+const isLegacySeedNotification = (n) => {
+  if (!n) return true;
+  const id = String(n.id || n.notificationId || '').trim();
+  if (/^notif-(1|2|3|4)$/.test(id)) return true;
+  if (/^notif_.*_(1|2|3|4|5)$/.test(id) && !n.recipientUserId && !n.senderUserId) return true;
+  return false;
+};
+
+const getActiveSessionUser = () => {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem('nyaysetu_active_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+};
+
+const resolveUserRecord = ({ uid = '', email = '', name = '', role = '' } = {}) => {
+  const uidTerm = String(uid || '').trim();
+  const emailTerm = String(email || '').toLowerCase().trim();
+  const cleanName = String(name || '').replace(/^(adv\.|advocate)\s*/i, '').toLowerCase().trim();
+  const roleTerm = String(role || '').toLowerCase().trim();
+
+  const knownAccounts = [
+    { id: 'usr_adv_1', uid: 'usr_adv_1', email: 'rajeshwar.rao@nyaysetu.in', name: 'Adv. Rajeshwar Rao', role: 'advocate' },
+    { id: 'admin_1', uid: 'admin_1', email: 'admin@nyaysetu.in', name: 'NyaySetu Super Admin', role: 'admin' },
+    { id: 'usr_cli_1', uid: 'usr_cli_1', email: 'sunil.patil@vardhaman.in', name: 'Sunil Patil', role: 'client' },
+    { id: 'usr_cit_1', uid: 'usr_cit_1', email: 'aarav.deshmukh@gmail.com', name: 'Aarav Deshmukh', role: 'citizen' },
+  ];
+
+  let registered = [];
+  let firebaseAdvs = [];
+  try {
+    const rawUsers = localStorage.getItem('nyaysetu_registered_users');
+    if (rawUsers) registered = JSON.parse(rawUsers) || [];
+  } catch (_) {}
+  try {
+    const rawFbAdvs = localStorage.getItem('nyaysetu_firebase_advocates');
+    if (rawFbAdvs) firebaseAdvs = JSON.parse(rawFbAdvs) || [];
+  } catch (_) {}
+
+  const pools = [
+    ...registered,
+    ...firebaseAdvs,
+    ...(Array.isArray(SEED_ADVOCATES) ? SEED_ADVOCATES : []),
+    ...(Array.isArray(SEED_CLIENTS) ? SEED_CLIENTS : []),
+    ...(Array.isArray(SEED_CITIZENS) ? SEED_CITIZENS : []),
+    ...knownAccounts,
+  ];
+
+  for (const candidate of pools) {
+    if (!candidate) continue;
+    const cUid = String(candidate.uid || candidate.id || '').trim();
+    const cEmail = String(candidate.email || '').toLowerCase().trim();
+    const cName = String(candidate.name || candidate.fullName || '').replace(/^(adv\.|advocate)\s*/i, '').toLowerCase().trim();
+    const cRole = String(candidate.role || '').toLowerCase().trim();
+
+    if (roleTerm && cRole && cRole !== roleTerm) {
+      const bothDual =
+        (Array.isArray(candidate.enabledRoles) &&
+          candidate.enabledRoles.some((r) => String(r || '').toLowerCase() === roleTerm)) ||
+        ((roleTerm === 'client' || roleTerm === 'citizen') && (cRole === 'client' || cRole === 'citizen'));
+      if (!bothDual) continue;
+    }
+
+    if (uidTerm && (cUid === uidTerm || candidate.id === uidTerm)) {
+      return { uid: cUid || uidTerm, email: cEmail || emailTerm, name: candidate.name || candidate.fullName || name };
+    }
+    if (emailTerm && cEmail === emailTerm) {
+      return { uid: cUid || uidTerm, email: cEmail, name: candidate.name || candidate.fullName || name };
+    }
+    if (cleanName && cName && cName === cleanName) {
+      return { uid: cUid || uidTerm, email: cEmail || emailTerm, name: candidate.name || candidate.fullName || name };
+    }
+  }
+
+  return { uid: uidTerm, email: emailTerm, name };
+};
+
+const getScopedNotificationsStorageKey = (userId = '', userEmail = '', role = '') => {
+  const idPart = String(userId || userEmail || 'anon').toLowerCase().trim().replace(/[^a-z0-9]/g, '_');
+  const rolePart = String(role || 'user').toLowerCase().trim().replace(/[^a-z0-9]/g, '_');
+  return `${NOTIFICATIONS_KEY}_${rolePart}_${idPart}`;
+};
+
+export const doesNotificationBelongToUser = (notif, { userId = '', userEmail = '', role = '' } = {}) => {
+  if (!notif || isLegacySeedNotification(notif)) return false;
+
+  const uidTerm = String(userId || '').trim();
+  const emailTerm = String(userEmail || '').toLowerCase().trim();
+  const normRole = String(role || '').toLowerCase().trim();
+
+  if (!uidTerm && !emailTerm && normRole !== 'admin') return false;
+
+  const recipientUid = String(
+    notif.recipientUserId ||
+      notif.receiverUid ||
+      notif.userId ||
+      (normRole === 'advocate' ? notif.advocateUid : '') ||
+      (normRole === 'client' ? notif.clientUid : '') ||
+      (normRole === 'citizen' ? notif.citizenUid || notif.clientUid : '') ||
+      ''
+  ).trim();
+
+  const recipientEmail = String(
+    notif.recipientEmail ||
+      notif.receiverEmail ||
+      (normRole === 'advocate' ? notif.advocateEmail : '') ||
+      (normRole === 'client' || normRole === 'citizen' ? notif.clientEmail : '') ||
+      ''
+  )
+    .toLowerCase()
+    .trim();
+
+  const senderUid = String(notif.senderUserId || notif.senderUid || '').trim();
+  const senderEmail = String(notif.senderEmail || '').toLowerCase().trim();
+
+  // Explicit system broadcasts opt in via isBroadcast === true or notificationType === 'system'
+  const isSystemBroadcast =
+    Boolean(notif.isBroadcast) ||
+    notif.notificationType === 'system' ||
+    (notif.category === 'system' && !recipientUid && !recipientEmail);
+
+  if (isSystemBroadcast) {
+    if (!normRole) return true;
+    const targets = Array.isArray(notif.targetRoles) ? notif.targetRoles.map((r) => String(r).toLowerCase()) : ['all'];
+    return targets.includes('all') || targets.includes(normRole);
+  }
+
+  // Admin alerts
+  if (normRole === 'admin') {
+    const rRole = String(notif.recipientRole || '').toLowerCase().trim();
+    const targets = Array.isArray(notif.targetRoles) ? notif.targetRoles.map((r) => String(r).toLowerCase()) : [];
+    if (rRole === 'admin' || targets.includes('admin')) {
+      if (!recipientUid || (uidTerm && recipientUid === uidTerm) || recipientUid === 'admin_1') return true;
+      if (!recipientEmail || (emailTerm && recipientEmail === emailTerm) || recipientEmail === 'admin@nyaysetu.in') return true;
+    }
+    return false;
+  }
+
+  // Never show a sender their own notification meant for someone else
+  if (uidTerm && senderUid === uidTerm && recipientUid && recipientUid !== uidTerm) {
+    return false;
+  }
+  if (emailTerm && senderEmail === emailTerm && recipientEmail && recipientEmail !== emailTerm) {
+    return false;
+  }
+
+  // Strict role filtering when notification declares a role target
+  const rRole = String(notif.recipientRole || '').toLowerCase().trim();
+  const targetRoles = Array.isArray(notif.targetRoles)
+    ? notif.targetRoles.map((r) => String(r || '').toLowerCase().trim()).filter(Boolean)
+    : [];
+
+  if (normRole) {
+    const isCitizenClientCompat =
+      (normRole === 'citizen' || normRole === 'client') &&
+      (rRole === 'citizen' || rRole === 'client' || targetRoles.includes('citizen') || targetRoles.includes('client'));
+
+    if (rRole && rRole !== normRole && !isCitizenClientCompat && rRole !== 'all') {
+      return false;
+    }
+    if (targetRoles.length > 0 && !targetRoles.includes(normRole) && !isCitizenClientCompat && !targetRoles.includes('all')) {
+      return false;
+    }
+  }
+
+  // Strict UID / Email matching (no missing-field wildcards!)
+  const uidMatches = Boolean(uidTerm && recipientUid && uidTerm === recipientUid);
+  const emailMatches = Boolean(emailTerm && recipientEmail && emailTerm === recipientEmail);
+
+  // If notification specifies a recipientUserId and both parties have distinct UIDs, enforce UID equality
+  if (uidTerm && recipientUid && uidTerm !== recipientUid) {
+    // Allow cross-alias match only when emails strictly match (e.g., seeded advocate id 'adv_4' vs registered uid 'usr_...')
+    if (!emailMatches) return false;
+  }
+
+  return uidMatches || emailMatches;
+};
+
+export const deduplicateNotifications = (notifList) => {
+  if (!Array.isArray(notifList)) return [];
+  const idIndexMap = new Map();
+  const dedupeKeyIndexMap = new Map();
+  const result = [];
+
+  for (const raw of notifList) {
+    if (!raw || isLegacySeedNotification(raw)) continue;
+    const id = String(raw.id || raw.notificationId || '').trim();
+    const dedupeKey = String(raw.dedupeKey || '').trim();
+
+    const existingIdx =
+      (id && idIndexMap.has(id) ? idIndexMap.get(id) : undefined) ??
+      (dedupeKey && dedupeKeyIndexMap.has(dedupeKey) ? dedupeKeyIndexMap.get(dedupeKey) : undefined);
+
+    if (existingIdx !== undefined) {
+      const existing = result[existingIdx];
+      const mergedRead = Boolean(existing.isRead || raw.isRead);
+      result[existingIdx] = {
+        ...existing,
+        ...raw,
+        id: existing.id || id || raw.id,
+        notificationId: existing.notificationId || raw.notificationId || id || raw.id,
+        isRead: mergedRead,
+        readAt: existing.readAt || raw.readAt || null,
+      };
+      continue;
+    }
+
+    const nextIdx = result.length;
+    if (id) idIndexMap.set(id, nextIdx);
+    if (dedupeKey) dedupeKeyIndexMap.set(dedupeKey, nextIdx);
+    result.push({
+      ...raw,
+      id: id || raw.id,
+      notificationId: raw.notificationId || id || raw.id,
+      isRead: Boolean(raw.isRead),
+    });
+  }
+
+  return result.sort((a, b) => {
+    const tA = new Date(a.createdAt || a.date || 0).getTime() || 0;
+    const tB = new Date(b.createdAt || b.date || 0).getTime() || 0;
+    return tB - tA;
+  });
+};
+
+const recentNotifCache = new Map();
+
+export const buildCanonicalConversationId = (partyA = '', partyB = '') => {
+  const aClean = (String(partyA || 'adv')).toLowerCase().trim().replace(/[^a-z0-9]/g, '_');
+  const bClean = (String(partyB || 'client')).toLowerCase().trim().replace(/[^a-z0-9]/g, '_');
+  return `conv_${[aClean, bClean].sort().join('_')}`;
+};
+
+const readStoredMessagesRaw = () => {
+  try {
+    const data = localStorage.getItem(MESSAGES_KEY);
+    if (!data) return [];
+    const parsed = JSON.parse(data);
+    const cleaned = deduplicateMessages(parsed);
+    if (Array.isArray(parsed) && cleaned.length !== parsed.length) {
+      try {
+        localStorage.setItem(MESSAGES_KEY, JSON.stringify(cleaned));
+      } catch (_) {}
+    }
+    return cleaned;
+  } catch (_) {
+    return [];
+  }
+};
+
+const filterMessagesForScope = (msgList, opts = {}) => {
+  const list = deduplicateMessages(msgList);
+  const uTerm = (opts.userEmail || '').toLowerCase().trim();
+  const pTerm = (opts.peerEmail || '').toLowerCase().trim();
+  const uidTerm = opts.userUid ? String(opts.userUid).trim() : '';
+  const pUidTerm = opts.peerUid ? String(opts.peerUid).trim() : '';
+  const conversationId = opts.conversationId || null;
+  const role = opts.role || null;
+  const cNumTerm = (opts.caseNumber || '').trim();
+
+  if (!uTerm && !uidTerm && !conversationId && !pTerm && !pUidTerm) {
+    return [];
+  }
+
+  const isConversationScoped = Boolean(conversationId || (uTerm && pTerm) || (uidTerm && pUidTerm));
+
+  return list.filter((m) => {
+    const mS = (m.senderEmail || '').toLowerCase().trim();
+    const mR = (m.receiverEmail || '').toLowerCase().trim();
+    const mC = (m.clientEmail || (m.senderRole === 'client' || m.senderRole === 'citizen' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
+    const mA = (m.advocateEmail || (m.senderRole === 'advocate' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
+    const mSUid = m.senderUid ? String(m.senderUid).trim() : '';
+    const mRUid = m.receiverUid ? String(m.receiverUid).trim() : '';
+    const mCUid = m.clientUid ? String(m.clientUid).trim() : '';
+    const mAUid = m.advocateUid ? String(m.advocateUid).trim() : '';
+    const mCase = (m.caseNumber || '').trim();
+
+    const uMatches =
+      (uTerm && (mS === uTerm || mR === uTerm || mC === uTerm || mA === uTerm)) ||
+      (uidTerm && (mSUid === uidTerm || mRUid === uidTerm || mCUid === uidTerm || mAUid === uidTerm));
+
+    const pMatches =
+      (pTerm && (mS === pTerm || mR === pTerm || mC === pTerm || mA === pTerm)) ||
+      (pUidTerm && (mSUid === pUidTerm || mRUid === pUidTerm || mCUid === pUidTerm || mAUid === pUidTerm));
+
+    if (isConversationScoped) {
+      if ((uTerm || uidTerm) && !uMatches) return false;
+      if ((pTerm || pUidTerm) && !pMatches) return false;
+
+      if (conversationId && m.conversationId === conversationId) {
+        if (cNumTerm && cNumTerm !== 'General' && mCase && mCase !== 'General' && mCase !== cNumTerm) {
+          return false;
+        }
+        return true;
+      }
+
+      if (uTerm && pTerm) {
+        const pairMatch =
+          (mS === uTerm && mR === pTerm) ||
+          (mS === pTerm && mR === uTerm) ||
+          (mC === uTerm && mA === pTerm) ||
+          (mA === uTerm && mC === pTerm);
+        if (pairMatch) {
+          if (cNumTerm && cNumTerm !== 'General' && mCase && mCase !== 'General' && mCase !== cNumTerm) {
+            return false;
+          }
+          return true;
+        }
+      }
+
+      if (uidTerm && pUidTerm) {
+        const uidPairMatch =
+          (mSUid === uidTerm && mRUid === pUidTerm) ||
+          (mSUid === pUidTerm && mRUid === uidTerm) ||
+          (mCUid === uidTerm && mAUid === pUidTerm) ||
+          (mAUid === uidTerm && mCUid === pUidTerm);
+        if (uidPairMatch) {
+          if (cNumTerm && cNumTerm !== 'General' && mCase && mCase !== 'General' && mCase !== cNumTerm) {
+            return false;
+          }
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    if (role === 'advocate') {
+      return Boolean(
+        (uTerm && (mA === uTerm || mR === uTerm || mS === uTerm)) ||
+        (uidTerm && (mAUid === uidTerm || mRUid === uidTerm || mSUid === uidTerm))
+      );
+    }
+
+    if (role === 'client' || role === 'citizen') {
+      return Boolean(
+        (uTerm && (mC === uTerm || mR === uTerm || mS === uTerm)) ||
+        (uidTerm && (mCUid === uidTerm || mRUid === uidTerm || mSUid === uidTerm))
+      );
+    }
+
+    return Boolean(uMatches);
+  });
+};
+
 /**
  * Universal helper to guarantee every message appears exactly once.
- * De-duplicates by unique ID and suppresses rapid duplicate writes with identical content & timestamp.
+ * De-duplicates by unique ID (merging read state) and suppresses rapid duplicate writes with identical content & timestamp.
  */
 export const deduplicateMessages = (msgList) => {
   if (!Array.isArray(msgList)) return [];
-  const idMap = new Map();
+  const idIndexMap = new Map();
   const contentMap = new Map();
   const result = [];
 
   for (const m of msgList) {
-    if (!m) continue;
-    // 1. Strict ID uniqueness
+    if (!m || isLegacySeedMessage(m)) continue;
+    // 1. Strict ID uniqueness (prefer read/latest status if both local & remote copies exist)
     if (m.id) {
-      if (idMap.has(m.id)) continue;
-      idMap.set(m.id, true);
+      if (idIndexMap.has(m.id)) {
+        const idx = idIndexMap.get(m.id);
+        const existing = result[idx];
+        const mergedRead = Boolean(existing.isRead || existing.status === 'read' || m.isRead || m.status === 'read');
+        result[idx] = {
+          ...existing,
+          ...m,
+          isRead: mergedRead,
+          status: mergedRead ? 'read' : (m.status || existing.status || 'delivered'),
+          readAt: existing.readAt || m.readAt || null,
+        };
+        continue;
+      }
+      idIndexMap.set(m.id, result.length);
     }
 
     // 2. Content uniqueness within short 2.5s window
@@ -294,138 +667,121 @@ export const INITIAL_CASES = [
   },
 ];
 
-export const INITIAL_CONSULTATIONS = [
-  {
-    id: 'apt-1',
-    advocateName: 'Adv. Rajeshwar Rao',
-    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
-    advocateId: 'usr_adv_1',
-    advocateUid: 'usr_adv_1',
-    clientName: 'Sunil Patil (M/s Vardhaman Logistics)',
-    clientEmail: 'sunil.patil@vardhaman.in',
-    clientMobile: '+91 98200 12345',
-    clientId: 'cli_1',
-    citizenUid: 'cli_1',
-    requesterRole: 'client',
-    dateTime: 'Tuesday, 24 Nov 2026 • 01:25 PM',
-    dateRaw: '2026-11-24',
-    timeRaw: '01:25 PM',
-    mode: 'Audio Consultation',
-    status: 'Scheduled',
-    purpose: 'Consultation regarding summary suit notice reply and territorial jurisdiction',
-    fee: '₹2,500',
-    meetingLink: 'https://nyaysetu.in/meet/room-8921-rao',
-  },
-  {
-    id: 'apt-2',
-    advocateName: 'Adv. Rajeshwar Rao',
-    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
-    advocateId: 'usr_adv_1',
-    advocateUid: 'usr_adv_1',
-    clientName: 'Prashant K. Sawant',
-    clientEmail: 'prashant.sawant@gmail.com',
-    clientMobile: '+91 98204 56789',
-    clientId: 'cli_2',
-    citizenUid: 'cli_2',
-    requesterRole: 'client',
-    dateTime: 'Friday, 27 Nov 2026 • 04:00 PM',
-    dateRaw: '2026-11-27',
-    timeRaw: '04:00 PM',
-    mode: 'Audio Consultation',
-    status: 'Scheduled',
-    purpose: 'Bail condition relaxation and surety substitution query under BNSS',
-    fee: '₹1,500',
-    meetingLink: 'https://nyaysetu.in/call/audio-5512',
-  },
-  {
-    id: 'apt-3',
-    advocateName: 'Adv. Rajeshwar Rao',
-    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
-    advocateId: 'usr_adv_1',
-    advocateUid: 'usr_adv_1',
-    clientName: 'Aarav Deshmukh',
-    clientEmail: 'aarav.deshmukh@gmail.com',
-    clientMobile: '+91 98207 89012',
-    clientId: 'cli_aarav',
-    citizenUid: 'cli_aarav',
-    requesterRole: 'citizen',
-    dateTime: 'Wednesday, 25 Nov 2026 • 05:30 PM',
-    dateRaw: '2026-11-25',
-    timeRaw: '05:30 PM',
-    mode: 'Audio Consultation',
-    status: 'Pending',
-    purpose: 'BNSS 2023 Sec 173 Zero FIR and e-FIR registration guidance for cyber fraud',
-    fee: '₹1,000',
-    meetingLink: 'https://nyaysetu.in/meet/room-cit-331',
-  },
-  {
-    id: 'apt-4',
-    advocateName: 'Adv. Vikramaditya Shinde',
-    advocateEmail: 'vikram.shinde@nyaysetu.in',
-    advocateId: 'adv_2',
-    advocateUid: 'adv_2',
-    clientName: 'Devendra Kulkarni',
-    clientEmail: 'devendra.kulkarni@yahoo.com',
-    clientMobile: '+91 98201 54321',
-    clientId: 'cli_devendra',
-    citizenUid: 'cli_devendra',
-    requesterRole: 'citizen',
-    dateTime: 'Monday, 30 Nov 2026 • 02:30 PM',
-    dateRaw: '2026-11-30',
-    timeRaw: '02:30 PM',
-    mode: 'Audio Consultation',
-    status: 'Pending',
-    purpose: 'Initial legal consultation regarding consumer protection dispute and drafting legal notice.',
-    fee: '₹1,500',
-    meetingLink: 'https://nyaysetu.in/call/audio-8912',
-  },
-];
+const isLegacySeedConsultation = (c) => {
+  if (!c || !c.id) return false;
+  return (
+    ['apt-1', 'apt-2', 'apt-3', 'apt-4'].includes(c.id) &&
+    ['cli_1', 'cli_2', 'cli_aarav', 'cli_devendra'].includes(c.clientId)
+  );
+};
+
+export const INITIAL_CONSULTATIONS = [];
 
 export const INITIAL_DOCUMENTS = [
   {
     id: 'doc-1',
+    documentId: 'doc-1',
     title: 'Commercial Suit Verified Plaint & Affidavit',
+    documentTitle: 'Commercial Suit Verified Plaint & Affidavit',
     category: 'Court Documents',
     size: '2.3 MB',
+    caseId: 'case-1',
     caseNumber: 'CS/1402/2023',
+    clientId: 'usr_cli_1',
+    clientUid: 'usr_cli_1',
+    ownerId: 'usr_adv_1',
+    uploadedByUserId: 'usr_adv_1',
+    uploadedByRole: 'advocate',
     clientEmail: 'sunil.patil@vardhaman.in',
     clientName: 'M/s Vardhaman Logistics Pvt Ltd',
+    advocateId: 'usr_adv_1',
+    advocateUid: 'usr_adv_1',
+    sharedWithAdvocateId: 'usr_adv_1',
+    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
     advocateName: 'Adv. Rajeshwar Rao',
     type: 'pdf',
     encrypted: true,
     date: '18 Nov 2026',
+    createdAt: '2026-11-18T10:00:00.000Z',
     court: 'High Court of Judicature at Bombay',
+    storagePath: 'case_documents/CS_1402_2023/doc-1.pdf',
+    fileURL: '',
     checksum: 'e7a4b89f02c61d5e3810f2249ac812f8541c9b2075c3d4a6ef1284a1e992b451',
     sharedBy: 'advocate',
     isSharedWithClient: true,
+    accessPermissions: {
+      advocateId: 'usr_adv_1',
+      clientId: 'usr_cli_1',
+      citizenId: '',
+      uploadedByUserId: 'usr_adv_1',
+      allowedUserIds: ['usr_adv_1', 'usr_cli_1'],
+      clientAccessAllowed: true,
+      citizenAccessAllowed: false,
+    },
   },
   {
     id: 'doc-2',
+    documentId: 'doc-2',
     title: 'Criminal Revision Application Memo with Annexures',
+    documentTitle: 'Criminal Revision Application Memo with Annexures',
     category: 'Pleadings & Memos',
     size: '4.1 MB',
+    caseId: 'case-2',
     caseNumber: 'CRA/892/2024',
+    clientId: 'cli_prashant_sawant',
+    clientUid: 'cli_prashant_sawant',
+    ownerId: 'usr_adv_1',
+    uploadedByUserId: 'usr_adv_1',
+    uploadedByRole: 'advocate',
     clientEmail: 'prashant.sawant@gmail.com',
     clientName: 'Prashant K. Sawant',
+    advocateId: 'usr_adv_1',
+    advocateUid: 'usr_adv_1',
+    sharedWithAdvocateId: 'usr_adv_1',
+    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
     advocateName: 'Adv. Rajeshwar Rao',
     type: 'pdf',
     encrypted: true,
     date: '15 Nov 2026',
+    createdAt: '2026-11-15T10:00:00.000Z',
     court: 'Sessions Court, Greater Mumbai',
+    storagePath: 'case_documents/CRA_892_2024/doc-2.pdf',
+    fileURL: '',
     checksum: '4a8b71d99e0342cb23f1a60127e9903b1184a20b75c1284a1e992b451e7a4b89',
     sharedBy: 'advocate',
     isSharedWithClient: true,
+    accessPermissions: {
+      advocateId: 'usr_adv_1',
+      clientId: 'cli_prashant_sawant',
+      citizenId: '',
+      uploadedByUserId: 'usr_adv_1',
+      allowedUserIds: ['usr_adv_1', 'cli_prashant_sawant'],
+      clientAccessAllowed: true,
+      citizenAccessAllowed: false,
+    },
   },
   {
     id: 'doc-3',
+    documentId: 'doc-3',
     title: 'Statutory Demand Notice u/s 138 NI Act: Sunil Patil vs Apex Infra',
+    documentTitle: 'Statutory Demand Notice u/s 138 NI Act: Sunil Patil vs Apex Infra',
     category: 'Legal Notices & Demands',
     refNo: 'NYAY/LN/2026/8450',
     classification: 'Recovery of Money / Payment Demand',
     size: '1.4 MB',
+    caseId: 'case-1',
     caseNumber: 'LN-2026-318',
+    clientId: 'usr_cli_1',
+    clientUid: 'usr_cli_1',
+    ownerId: 'usr_adv_1',
+    uploadedByUserId: 'usr_adv_1',
+    uploadedByRole: 'advocate',
     clientEmail: 'sunil.patil@vardhaman.in',
     clientName: 'Sunil Patil (M/s Vardhaman Logistics)',
+    advocateId: 'usr_adv_1',
+    advocateUid: 'usr_adv_1',
+    sharedWithAdvocateId: 'usr_adv_1',
+    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
     advocateName: 'Adv. Rajeshwar Rao',
     advocateBarEnrolment: 'MAH/4829/2012',
     opponentName: 'Apex Infra Projects Ltd (MD: R. C. Singhania)',
@@ -436,28 +792,64 @@ export const INITIAL_DOCUMENTS = [
     type: 'pdf',
     encrypted: true,
     date: '24 Nov 2026',
+    createdAt: '2026-11-24T10:00:00.000Z',
     court: 'High Court of Judicature at Bombay',
+    storagePath: 'case_documents/LN_2026_318/doc-3.pdf',
+    fileURL: '',
     checksum: '88b2c129e0342cb23f1a60127e9903b1184a20b75c1284a1e992b451e7a4b89c',
     sharedBy: 'advocate',
     isSharedWithClient: true,
     isLegalNotice: true,
+    accessPermissions: {
+      advocateId: 'usr_adv_1',
+      clientId: 'usr_cli_1',
+      citizenId: '',
+      uploadedByUserId: 'usr_adv_1',
+      allowedUserIds: ['usr_adv_1', 'usr_cli_1'],
+      clientAccessAllowed: true,
+      citizenAccessAllowed: false,
+    },
   },
   {
     id: 'doc-4',
+    documentId: 'doc-4',
     title: 'Client KYC & Board Resolution for Legal Representation',
+    documentTitle: 'Client KYC & Board Resolution for Legal Representation',
     category: 'KYC & Authorizations',
     size: '1.2 MB',
+    caseId: 'case-1',
     caseNumber: 'CS/1402/2023',
+    clientId: 'usr_cli_1',
+    clientUid: 'usr_cli_1',
+    ownerId: 'usr_cli_1',
+    uploadedByUserId: 'usr_cli_1',
+    uploadedByRole: 'client',
     clientEmail: 'sunil.patil@vardhaman.in',
     clientName: 'M/s Vardhaman Logistics Pvt Ltd',
+    advocateId: 'usr_adv_1',
+    advocateUid: 'usr_adv_1',
+    sharedWithAdvocateId: 'usr_adv_1',
+    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
     advocateName: 'Adv. Rajeshwar Rao',
     type: 'pdf',
     encrypted: true,
     date: '19 Nov 2026',
+    createdAt: '2026-11-19T10:00:00.000Z',
     court: 'High Court of Judicature at Bombay',
+    storagePath: 'case_documents/CS_1402_2023/doc-4.pdf',
+    fileURL: '',
     checksum: '99c3d44ae0342cb23f1a60127e9903b1184a20b75c1284a1e992b451e7a4b89d',
     sharedBy: 'client',
     isSharedWithClient: true,
+    accessPermissions: {
+      advocateId: 'usr_adv_1',
+      clientId: 'usr_cli_1',
+      citizenId: '',
+      uploadedByUserId: 'usr_cli_1',
+      allowedUserIds: ['usr_adv_1', 'usr_cli_1'],
+      clientAccessAllowed: true,
+      citizenAccessAllowed: false,
+    },
   },
 ];
 
@@ -537,50 +929,7 @@ export const INITIAL_PAYMENTS = [
   },
 ];
 
-export const INITIAL_MESSAGES = [
-  {
-    id: 'msg-1',
-    conversationId: 'conv_usr_adv_1_usr_client_demo',
-    senderUid: 'usr_adv_1',
-    receiverUid: 'usr_client_demo',
-    senderRole: 'advocate',
-    senderName: 'Adv. Rajeshwar Rao',
-    senderEmail: 'rajeshwar.rao@nyaysetu.in',
-    receiverName: 'Sunil Patil',
-    receiverEmail: 'sunil.patil@vardhaman.in',
-    clientEmail: 'sunil.patil@vardhaman.in',
-    clientName: 'Sunil Patil',
-    clientUid: 'usr_client_demo',
-    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
-    advocateName: 'Adv. Rajeshwar Rao',
-    advocateUid: 'usr_adv_1',
-    text: 'Namaste Mr. Patil. The Notice of Motion in CS/1402/2023 is scheduled before Commercial Bench 4 on 10 Dec 2026. Please verify that the bank ledger extract is ready.',
-    timestamp: '24 Nov 2026, 11:30 AM',
-    createdAt: '2026-11-24T11:30:00.000Z',
-    caseNumber: 'CS/1402/2023',
-  },
-  {
-    id: 'msg-2',
-    conversationId: 'conv_usr_adv_1_usr_client_demo',
-    senderUid: 'usr_client_demo',
-    receiverUid: 'usr_adv_1',
-    senderRole: 'client',
-    senderName: 'Sunil Patil',
-    senderEmail: 'sunil.patil@vardhaman.in',
-    receiverName: 'Adv. Rajeshwar Rao',
-    receiverEmail: 'rajeshwar.rao@nyaysetu.in',
-    clientEmail: 'sunil.patil@vardhaman.in',
-    clientName: 'Sunil Patil',
-    clientUid: 'usr_client_demo',
-    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
-    advocateName: 'Adv. Rajeshwar Rao',
-    advocateUid: 'usr_adv_1',
-    text: 'Thank you Advocate Rao. I have reviewed the pleadings and uploaded the signed Board Resolution and bank ledger extract under the Documents section.',
-    timestamp: '24 Nov 2026, 02:15 PM',
-    createdAt: '2026-11-24T14:15:00.000Z',
-    caseNumber: 'CS/1402/2023',
-  },
-];
+export const INITIAL_MESSAGES = [];
 
 export const INITIAL_LEGAL_AID = [
   {
@@ -716,158 +1065,9 @@ export const INITIAL_ACTIVITY_LOGS = [
   { id: 'act-5', action: 'System Backup Synchronized', user: 'System Administrator', role: 'Admin', timestamp: 'Today, 12:00 PM', status: 'Success' },
 ];
 
-export const INITIAL_NOTIFICATIONS = [
-  {
-    id: 'notif-msg-1',
-    title: 'New Message from Sunil Patil',
-    message: 'Thank you Advocate Rao. I have reviewed the pleadings and uploaded the signed Board Resolution and bank ledger extract under the Documents section.',
-    time: '25 mins ago',
-    category: 'messages',
-    type: 'message',
-    targetRoles: ['advocate'],
-    clientName: 'Sunil Patil',
-    clientEmail: 'sunil.patil@vardhaman.in',
-    clientUid: 'usr_client_demo',
-    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
-    advocateUid: 'usr_adv_1',
-    caseNumber: 'CS/1402/2023',
-    caseNo: 'CS/1402/2023',
-    conversationId: 'conv_usr_adv_1_usr_client_demo',
-    isRead: false,
-    priority: 'urgent',
-    date: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
-    createdAt: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
-  },
-  {
-    id: 'notif-1',
-    title: 'Hearing Scheduled: CS/1402/2023',
-    message: 'High Court Commercial Division listed matter on 10 Dec 2026 before Court Room 14.',
-    time: '2 hours ago',
-    category: 'hearings',
-    targetRoles: ['advocate', 'client'],
-    caseNumber: 'CS/1402/2023',
-    clientEmail: 'sunil.patil@vardhaman.in',
-    isRead: false,
-    date: '2026-11-25T10:00:00.000Z',
-  },
-  {
-    id: 'notif-2',
-    title: 'Consultation Confirmed',
-    message: 'Legal consultation with Adv. Rajeshwar Rao confirmed for Tuesday, 24 Nov 2026 at 01:25 PM.',
-    time: '5 hours ago',
-    category: 'consultations',
-    targetRoles: ['advocate', 'client'],
-    clientEmail: 'sunil.patil@vardhaman.in',
-    isRead: false,
-    date: '2026-11-25T07:00:00.000Z',
-  },
-  {
-    id: 'notif-3',
-    title: 'New Document Shared',
-    message: 'Adv. Rajeshwar Rao uploaded "Commercial Suit Verified Plaint & Affidavit" to your case repository.',
-    time: '1 day ago',
-    category: 'ecourts',
-    targetRoles: ['client'],
-    clientEmail: 'sunil.patil@vardhaman.in',
-    isRead: true,
-    date: '2026-11-24T12:00:00.000Z',
-  },
-  {
-    id: 'notif-4',
-    title: 'Legal Aid Application Update',
-    message: 'Your legal aid request has been assigned to DLSA Panel Counsel Adv. S. K. Mahajan.',
-    time: '2 days ago',
-    category: 'ecourts',
-    targetRoles: ['citizen'],
-    clientEmail: 'aarav.deshmukh@gmail.com',
-    isRead: false,
-    date: '2026-11-23T09:30:00.000Z',
-  },
-];
+export const INITIAL_NOTIFICATIONS = [];
 
-export const ADVOCATE_SEED_NOTIFICATIONS = [
-  {
-    title: 'New Message from Sunil Patil',
-    message: 'Thank you Advocate Rao. I have reviewed the pleadings and uploaded the signed Board Resolution and bank ledger extract under the Documents section.',
-    time: '25 mins ago',
-    category: 'messages',
-    type: 'message',
-    targetRoles: ['advocate'],
-    clientName: 'Sunil Patil',
-    clientEmail: 'sunil.patil@vardhaman.in',
-    clientUid: 'usr_client_demo',
-    advocateEmail: 'rajeshwar.rao@nyaysetu.in',
-    advocateUid: 'usr_adv_1',
-    caseNumber: 'CS/1402/2023',
-    caseNo: 'CS/1402/2023',
-    conversationId: 'conv_usr_adv_1_usr_client_demo',
-    isRead: false,
-    priority: 'urgent',
-    date: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
-    createdAt: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
-  },
-  {
-    title: 'Hearing Scheduled: CS/1402/2023',
-    message: 'High Court Commercial Division listed matter on 10 Dec 2026 before Court Room 14.',
-    time: '2 hours ago',
-    category: 'hearings',
-    targetRoles: ['advocate'],
-    caseNo: 'CS/1402/2023',
-    caseNumber: 'CS/1402/2023',
-    isRead: false,
-    priority: 'urgent',
-    date: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
-    createdAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
-  },
-  {
-    title: 'New Client Consultation Booked',
-    message: 'Sunil Patil has scheduled an Audio Consultation for Tuesday, 24 Nov 2026 at 01:25 PM.',
-    time: '5 hours ago',
-    category: 'consultations',
-    targetRoles: ['advocate'],
-    isRead: false,
-    priority: 'normal',
-    date: new Date(Date.now() - 5 * 3600 * 1000).toISOString(),
-    createdAt: new Date(Date.now() - 5 * 3600 * 1000).toISOString(),
-  },
-  {
-    title: 'eCourts Cause List Alert: CRA/892/2024',
-    message: 'Prashant K. Sawant v. State of Maharashtra is listed at Item #14 in Sessions Court Room 304 tomorrow.',
-    time: '1 day ago',
-    category: 'ecourts',
-    targetRoles: ['advocate'],
-    caseNo: 'CRA/892/2024',
-    caseNumber: 'CRA/892/2024',
-    isRead: false,
-    priority: 'urgent',
-    date: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
-    createdAt: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
-  },
-  {
-    title: 'Document Verified: Verified Plaint & Vakalatnama',
-    message: 'Commercial Suit verified plaint and digital Vakalatnama for CS/1402/2023 has been stored in Vault.',
-    time: '2 days ago',
-    category: 'ecourts',
-    targetRoles: ['advocate'],
-    caseNo: 'CS/1402/2023',
-    caseNumber: 'CS/1402/2023',
-    isRead: true,
-    priority: 'normal',
-    date: new Date(Date.now() - 48 * 3600 * 1000).toISOString(),
-    createdAt: new Date(Date.now() - 48 * 3600 * 1000).toISOString(),
-  },
-  {
-    title: 'Retainership Fee Payment Received',
-    message: 'Payment of ₹45,000 received for Invoice #INV-2026-088 from M/s Vardhaman Logistics Pvt Ltd.',
-    time: '3 days ago',
-    category: 'consultations',
-    targetRoles: ['advocate'],
-    isRead: true,
-    priority: 'normal',
-    date: new Date(Date.now() - 72 * 3600 * 1000).toISOString(),
-    createdAt: new Date(Date.now() - 72 * 3600 * 1000).toISOString(),
-  },
-];
+export const ADVOCATE_SEED_NOTIFICATIONS = [];
 
 // ==========================================
 // 1.5. PERSISTENT BROWSER FILE STORE (INDEXEDDB)
@@ -932,6 +1132,15 @@ const getFileFromIDB = async (id) => {
   } catch (_) {
     return null;
   }
+};
+
+const deleteFileFromIDB = async (id) => {
+  try {
+    const idb = await getDocIDB();
+    if (!idb) return;
+    const tx = idb.transaction(IDB_DOC_STORE_TABLE, 'readwrite');
+    tx.objectStore(IDB_DOC_STORE_TABLE).delete(id);
+  } catch (_) {}
 };
 
 // ==========================================
@@ -1176,15 +1385,44 @@ export const nyaySetuDataService = {
       console.warn('Firestore sync failed for case:', err.message);
     }
 
-    // Workflow 2 & 3: Notify client
-    nyaySetuDataService.addNotification({
-      title: isDraft ? `New Legal Matter Drafted: ${newCase.caseNumber}` : `Case Updated: ${newCase.caseNumber}`,
-      message: `Advocate has updated case details: Status "${newCase.status}", Hearing: ${newCase.nextHearingDate}.`,
-      category: 'hearings',
-      targetRoles: ['client', 'citizen'],
-      clientEmail: newCase.clientEmail,
-      caseNumber: newCase.caseNumber,
+    // Workflow 2 & 3: Notify assigned client only
+    const clientResolved = resolveUserRecord({
+      uid: newCase.clientUid || newCase.clientId || newCase.citizenUid,
+      email: newCase.clientEmail,
+      name: newCase.clientName || newCase.client,
+      role: 'client',
     });
+    const advocateResolved = resolveUserRecord({
+      uid: newCase.advocateUid || newCase.advocateId,
+      email: newCase.advocateEmail,
+      name: newCase.advocateName || newCase.advocate,
+      role: 'advocate',
+    });
+
+    if (clientResolved.uid || clientResolved.email) {
+      nyaySetuDataService.addNotification({
+        title: isDraft ? `New Legal Matter Drafted: ${newCase.caseNumber}` : `Case Updated: ${newCase.caseNumber}`,
+        message: `Advocate has updated case details: Status "${newCase.status}", Hearing: ${newCase.nextHearingDate}.`,
+        category: 'hearings',
+        notificationType: 'case_update',
+        senderUserId: advocateResolved.uid || newCase.advocateUid || '',
+        senderRole: 'advocate',
+        senderName: advocateResolved.name || newCase.advocateName || 'Advocate',
+        senderEmail: advocateResolved.email || newCase.advocateEmail || '',
+        recipientUserId: clientResolved.uid || newCase.clientUid || '',
+        recipientEmail: clientResolved.email || newCase.clientEmail || '',
+        recipientRole: 'client',
+        targetRoles: ['client', 'citizen'],
+        clientEmail: clientResolved.email || newCase.clientEmail || '',
+        clientUid: clientResolved.uid || newCase.clientUid || '',
+        advocateEmail: advocateResolved.email || newCase.advocateEmail || '',
+        advocateUid: advocateResolved.uid || newCase.advocateUid || '',
+        relatedCaseId: newCase.id || newCase.caseNumber,
+        caseNumber: newCase.caseNumber,
+        route: '/cases',
+        dedupeKey: `case_save_${newCase.id}_${newCase.status}_${newCase.nextHearingDate}`,
+      });
+    }
 
     notifyDataChange('cases', updated);
     return newCase;
@@ -1227,29 +1465,79 @@ export const nyaySetuDataService = {
       console.warn('Firestore update failed:', err.message);
     }
 
-    // Workflow 3: Notify client of new hearing date
-    nyaySetuDataService.addNotification({
-      title: `Hearing Scheduled: ${targetCase.caseNumber}`,
-      message: `Next hearing date set to ${newHearingDate} before ${targetCase.court || 'Hon\'ble Court'}.`,
-      category: 'hearings',
-      targetRoles: ['client'],
-      clientEmail: targetCase.clientEmail,
-      caseNumber: targetCase.caseNumber,
+    // Workflow 3: Notify assigned client of new hearing date
+    const clientResolved = resolveUserRecord({
+      uid: targetCase.clientUid || targetCase.clientId || targetCase.citizenUid,
+      email: targetCase.clientEmail,
+      name: targetCase.clientName || targetCase.client,
+      role: 'client',
     });
+    const advocateResolved = resolveUserRecord({
+      uid: targetCase.advocateUid || targetCase.advocateId,
+      email: targetCase.advocateEmail,
+      name: targetCase.advocateName || targetCase.advocate,
+      role: 'advocate',
+    });
+
+    if (clientResolved.uid || clientResolved.email) {
+      nyaySetuDataService.addNotification({
+        title: `Hearing Scheduled: ${targetCase.caseNumber}`,
+        message: `Next hearing date set to ${newHearingDate} before ${targetCase.court || 'Hon\'ble Court'}.`,
+        category: 'hearings',
+        notificationType: 'hearing_update',
+        senderUserId: advocateResolved.uid || targetCase.advocateUid || '',
+        senderRole: 'advocate',
+        senderName: advocateResolved.name || targetCase.advocateName || 'Advocate',
+        senderEmail: advocateResolved.email || targetCase.advocateEmail || '',
+        recipientUserId: clientResolved.uid || targetCase.clientUid || '',
+        recipientEmail: clientResolved.email || targetCase.clientEmail || '',
+        recipientRole: 'client',
+        targetRoles: ['client'],
+        clientEmail: clientResolved.email || targetCase.clientEmail || '',
+        clientUid: clientResolved.uid || targetCase.clientUid || '',
+        relatedCaseId: targetCase.id || targetCase.caseNumber,
+        caseNumber: targetCase.caseNumber,
+        route: '/cases',
+        dedupeKey: `hearing_${targetCase.id}_${newHearingDate}`,
+      });
+    }
 
     notifyDataChange('cases', updated);
     return targetCase;
   },
 
   // --- CONSULTATIONS (Workflow 1 & 5) ---
-  getConsultations: (role, userEmail = null, advocateId = null, advocateName = null, advocateUid = null) => {
+  readStoredConsultationsRaw: () => {
     try {
       const data = localStorage.getItem(CONSULTATIONS_KEY);
-      const list = data ? JSON.parse(data) : INITIAL_CONSULTATIONS;
-      if (!data) localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(INITIAL_CONSULTATIONS));
+      if (!data) return [];
+      const parsed = JSON.parse(data);
+      if (!Array.isArray(parsed)) return [];
+      const cleaned = parsed.filter((c) => c && !isLegacySeedConsultation(c));
+      if (cleaned.length !== parsed.length) {
+        try {
+          localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(cleaned));
+        } catch (_) {}
+      }
+      return cleaned;
+    } catch (_) {
+      return [];
+    }
+  },
+
+  getConsultations: (role, userEmail = null, advocateId = null, advocateName = null, advocateUid = null) => {
+    try {
+      const list = nyaySetuDataService.readStoredConsultationsRaw();
+
+      const sortNewest = (arr) =>
+        [...arr].sort((a, b) => {
+          const tA = new Date(a.updatedAt || a.createdAt || a.dateRaw || 0).getTime() || 0;
+          const tB = new Date(b.updatedAt || b.createdAt || b.dateRaw || 0).getTime() || 0;
+          return tB - tA;
+        });
 
       if (role === 'all') {
-        return list;
+        return sortNewest(list);
       }
 
       const cleanName = (n) => (n || '').replace(/^(adv\.|advocate)\s*/i, '').trim().toLowerCase();
@@ -1261,28 +1549,35 @@ export const nyaySetuDataService = {
         const uidTerm = advocateUid ? String(advocateUid).trim() : '';
         const nameTerm = cleanName(advocateName);
 
-        return list.filter((c) => {
-          const cEmail = (c.advocateEmail || '').toLowerCase().trim();
-          const cId = String(c.advocateId || '').trim();
-          const cUid = String(c.advocateUid || '').trim();
-          const cName = cleanName(c.advocateName);
+        return sortNewest(
+          list.filter((c) => {
+            const cEmail = (c.advocateEmail || '').toLowerCase().trim();
+            const cId = String(c.advocateId || '').trim();
+            const cUid = String(c.advocateUid || '').trim();
+            const cName = cleanName(c.advocateName);
 
-          const matchEmail = Boolean(emailTerm && cEmail && cEmail === emailTerm);
-          const matchUid = Boolean(uidTerm && (cUid === uidTerm || cId === uidTerm));
-          const matchId = Boolean(
-            idTerm &&
-            (cUid === idTerm ||
-             cId === idTerm ||
-             cId === `adv_${idTerm}` ||
-             idTerm === `adv_${cId}` ||
-             (idTerm.startsWith('usr_adv_') && cId === idTerm.replace('usr_', '')) ||
-             (cId.startsWith('usr_adv_') && idTerm === cId.replace('usr_', '')))
-          );
-          // Strict name match: only if normalized name strictly equals and non-empty
-          const matchName = Boolean(nameTerm && cName && cName === nameTerm);
+            const matchEmail = Boolean(emailTerm && cEmail && cEmail === emailTerm);
+            const matchUid = Boolean(uidTerm && (cUid === uidTerm || cId === uidTerm));
+            const matchId = Boolean(
+              idTerm &&
+              (cUid === idTerm ||
+               cId === idTerm ||
+               cId === `adv_${idTerm}` ||
+               idTerm === `adv_${cId}` ||
+               (idTerm.startsWith('usr_adv_') && cId === idTerm.replace('usr_', '')) ||
+               (cId.startsWith('usr_adv_') && idTerm === cId.replace('usr_', '')))
+            );
 
-          return matchUid || matchId || matchEmail || matchName;
-        });
+            if (matchUid || matchId || matchEmail) return true;
+
+            // Only fall back to exact name matching if the record has no distinct advocateUid/advocateEmail pointing elsewhere
+            const hasDistinctAdvocateIdentity = Boolean((cUid && uidTerm && cUid !== uidTerm) || (cEmail && emailTerm && cEmail !== emailTerm));
+            if (hasDistinctAdvocateIdentity) return false;
+
+            const matchName = Boolean(nameTerm && cName && cName === nameTerm);
+            return matchName;
+          })
+        );
       }
 
       if (role === 'citizen' || role === 'client' || (!role && userEmail)) {
@@ -1290,20 +1585,22 @@ export const nyaySetuDataService = {
         const uidTerm = (advocateId || advocateUid || '').toString().trim();
         if (!emailTerm && !uidTerm) return [];
 
-        return list.filter((c) => {
-          const cEmail = (c.clientEmail || '').toLowerCase().trim();
-          const cUid = (c.citizenUid || c.clientId || '').toString().trim();
+        return sortNewest(
+          list.filter((c) => {
+            const cEmail = (c.clientEmail || '').toLowerCase().trim();
+            const cUid = (c.citizenUid || c.clientId || '').toString().trim();
 
-          const matchEmail = Boolean(emailTerm && cEmail && cEmail === emailTerm);
-          const matchUid = Boolean(uidTerm && cUid && cUid === uidTerm);
+            const matchEmail = Boolean(emailTerm && cEmail && cEmail === emailTerm);
+            const matchUid = Boolean(uidTerm && cUid && cUid === uidTerm);
 
-          return matchEmail || matchUid;
-        });
+            return matchEmail || matchUid;
+          })
+        );
       }
 
-      return list;
+      return sortNewest(list);
     } catch (e) {
-      return INITIAL_CONSULTATIONS;
+      return [];
     }
   },
 
@@ -1327,8 +1624,7 @@ export const nyaySetuDataService = {
     }
 
     try {
-      const raw = localStorage.getItem(CONSULTATIONS_KEY);
-      const list = raw ? JSON.parse(raw) : INITIAL_CONSULTATIONS;
+      const list = nyaySetuDataService.readStoredConsultationsRaw();
       const term = advocateNameOrEmail.toLowerCase().trim();
       const cleanName = (n) => (n || '').replace(/^(adv\.|advocate)\s*/i, '').trim().toLowerCase();
       const normTerm = cleanName(term);
@@ -1378,8 +1674,7 @@ export const nyaySetuDataService = {
   },
 
   bookConsultation: async (bookingData) => {
-    const raw = localStorage.getItem(CONSULTATIONS_KEY);
-    const list = raw ? JSON.parse(raw) : INITIAL_CONSULTATIONS;
+    const list = nyaySetuDataService.readStoredConsultationsRaw();
 
     let advocateEmail = bookingData.advocateEmail;
     let advocateId = bookingData.advocateId;
@@ -1412,7 +1707,6 @@ export const nyaySetuDataService = {
     if (requestedTime && requestedDate) {
       const isAlreadyBooked = list.some((c) => {
         const cEmail = (c.advocateEmail || '').toLowerCase().trim();
-        const cId = String(c.advocateId || c.advocateUid || '').trim();
         const cName = cleanName(c.advocateName);
 
         const advMatches =
@@ -1445,23 +1739,24 @@ export const nyaySetuDataService = {
     const mode = bookingData.mode || 'Audio Call';
     const duration =
       bookingData.duration ||
-      (mode === 'In-Person Meeting' ? '60 Mins' : '30 Mins');
+      (mode === 'In-Person Meeting' || mode === 'In-Person Consultation' ? '60 Mins' : '30 Mins');
     const fee =
       bookingData.fee ||
-      (mode === 'In-Person Meeting' ? '₹3,500' : '₹1,500');
+      (mode === 'In-Person Meeting' || mode === 'In-Person Consultation' ? '₹3,500' : '₹1,500');
 
-    const citizenUid = bookingData.citizenUid || bookingData.clientId || null;
+    const citizenUid = auth?.currentUser?.uid || bookingData.citizenUid || bookingData.clientId || null;
+    const resolvedAdvUid = advocateUid || advocateId || '';
 
     const newBooking = {
       ...bookingData,
       id: bookingData.id || `apt-${Date.now()}`,
       advocateName: advocateName || bookingData.advocateName || 'Assigned Counsel',
-      advocateEmail: advocateEmail || '',
-      advocateId: advocateId || advocateUid || 'adv_1',
-      advocateUid: advocateUid || advocateId || 'adv_1',
+      advocateEmail: (advocateEmail || '').toLowerCase().trim(),
+      advocateId: advocateId || resolvedAdvUid,
+      advocateUid: resolvedAdvUid,
       clientName: bookingData.clientName,
       clientEmail: bookingData.clientEmail?.trim().toLowerCase() || '',
-      clientMobile: bookingData.clientMobile,
+      clientMobile: bookingData.clientMobile || '',
       clientId: citizenUid,
       citizenUid: citizenUid,
       requesterRole: bookingData.requesterRole || 'citizen',
@@ -1473,108 +1768,243 @@ export const nyaySetuDataService = {
       dateRaw: requestedDate,
       documentAttachment: bookingData.documentAttachment || null,
       status: bookingData.status || 'Pending',
-      meetingLink: mode === 'In-Person Meeting'
+      meetingLink: (mode === 'In-Person Meeting' || mode === 'In-Person Consultation')
         ? 'Advocate Chambers / Court Premises'
         : `https://nyaysetu.in/call/tel-${Math.floor(1000 + Math.random() * 9000)}`,
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     };
 
-    const updated = [newBooking, ...list.filter((c) => c.id !== newBooking.id)];
+    const cleanBooking = Object.fromEntries(
+      Object.entries(newBooking).filter(([, v]) => v !== undefined)
+    );
+
+    const updated = [cleanBooking, ...list.filter((c) => c.id !== cleanBooking.id)];
     localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(updated));
 
     try {
       if (db) {
-        await setDoc(doc(db, 'consultations', newBooking.id), newBooking, { merge: true });
+        await setDoc(doc(db, 'consultations', cleanBooking.id), cleanBooking, { merge: true });
       }
     } catch (e) {
       console.warn('Firestore booking failed:', e.message);
     }
 
-    // Workflow 1: Notify the specific Advocate that a client/citizen booked a consultation
-    nyaySetuDataService.addNotification({
-      title: `New Consultation Request`,
-      message: `${newBooking.clientName} has requested a ${newBooking.mode} for ${newBooking.dateTime}.`,
-      category: 'consultations',
-      targetRoles: ['advocate'],
-      clientEmail: newBooking.clientEmail,
-      advocateEmail: newBooking.advocateEmail,
+    // Workflow 1: Notify ONLY the specific selected Advocate that a client/citizen booked a consultation
+    const advResolved = resolveUserRecord({
+      uid: cleanBooking.advocateUid || cleanBooking.advocateId,
+      email: cleanBooking.advocateEmail,
+      name: cleanBooking.advocateName,
+      role: 'advocate',
     });
+    const senderResolved = resolveUserRecord({
+      uid: cleanBooking.citizenUid || cleanBooking.clientId,
+      email: cleanBooking.clientEmail,
+      name: cleanBooking.clientName,
+      role: cleanBooking.requesterRole || 'citizen',
+    });
+    const convId = buildCanonicalConversationId(
+      advResolved.email || advResolved.uid || cleanBooking.advocateEmail || cleanBooking.advocateUid,
+      senderResolved.email || senderResolved.uid || cleanBooking.clientEmail || cleanBooking.citizenUid
+    );
+
+    if (advResolved.uid || advResolved.email) {
+      nyaySetuDataService.addNotification({
+        id: `notif_apt_book_${cleanBooking.id}`,
+        dedupeKey: `apt_book_${cleanBooking.id}`,
+        title: `New Consultation Request`,
+        message: `${cleanBooking.clientName} has requested a ${cleanBooking.mode} for ${cleanBooking.dateTime}.`,
+        category: 'consultations',
+        notificationType: 'consultation_request',
+        senderUserId: senderResolved.uid || cleanBooking.citizenUid || cleanBooking.clientId || '',
+        senderRole: cleanBooking.requesterRole || 'citizen',
+        senderName: cleanBooking.clientName || senderResolved.name || 'Citizen',
+        senderEmail: senderResolved.email || cleanBooking.clientEmail || '',
+        recipientUserId: advResolved.uid || cleanBooking.advocateUid || cleanBooking.advocateId || '',
+        recipientEmail: advResolved.email || cleanBooking.advocateEmail || '',
+        recipientRole: 'advocate',
+        targetRoles: ['advocate'],
+        clientEmail: senderResolved.email || cleanBooking.clientEmail || '',
+        clientUid: senderResolved.uid || cleanBooking.citizenUid || cleanBooking.clientId || '',
+        clientName: cleanBooking.clientName || '',
+        advocateEmail: advResolved.email || cleanBooking.advocateEmail || '',
+        advocateUid: advResolved.uid || cleanBooking.advocateUid || cleanBooking.advocateId || '',
+        advocateName: advResolved.name || cleanBooking.advocateName || '',
+        relatedConversationId: convId,
+        relatedCaseId: cleanBooking.caseId || cleanBooking.caseNumber || null,
+        route: '/consultations',
+        priority: 'urgent',
+      });
+    }
 
     notifyDataChange('consultations', updated);
-    return newBooking;
+    return cleanBooking;
   },
 
-  acceptConsultation: async (aptId, advocateName = 'Adv. Rajeshwar Rao', notes = '') => {
-    const raw = localStorage.getItem(CONSULTATIONS_KEY);
-    const list = raw ? JSON.parse(raw) : INITIAL_CONSULTATIONS;
-    const target = list.find((c) => c.id === aptId);
+  acceptConsultation: async (aptId, advocateName = 'Assigned Counsel', notes = '') => {
+    const list = nyaySetuDataService.readStoredConsultationsRaw();
+    let target = list.find((c) => c.id === aptId);
+    if (!target && db) {
+      try {
+        const snap = await getDoc(doc(db, 'consultations', aptId));
+        if (snap.exists()) {
+          target = { id: snap.id, ...snap.data() };
+        }
+      } catch (_) {}
+    }
     if (!target) return null;
 
-    target.status = 'Scheduled';
-    if (!target.meetingLink) {
-      target.meetingLink = `https://nyaysetu.in/meet/room-${aptId.replace(/[^0-9]/g, '') || Math.floor(1000 + Math.random() * 9000)}`;
-    }
-    if (notes) target.advocateNotes = notes;
+    const nowIso = new Date().toISOString();
+    const updatedTarget = {
+      ...target,
+      status: 'Scheduled',
+      meetingLink: target.meetingLink || `https://nyaysetu.in/meet/room-${aptId.replace(/[^0-9]/g, '') || Math.floor(1000 + Math.random() * 9000)}`,
+      updatedAt: nowIso,
+      ...(notes ? { advocateNotes: notes } : {}),
+    };
 
-    const updated = list.map((c) => (c.id === aptId ? target : c));
+    const updated = [updatedTarget, ...list.filter((c) => c.id !== aptId)];
     localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(updated));
 
     try {
       if (db) {
-        await setDoc(doc(db, 'consultations', aptId), { status: 'Scheduled', meetingLink: target.meetingLink }, { merge: true });
+        await setDoc(doc(db, 'consultations', aptId), {
+          status: 'Scheduled',
+          meetingLink: updatedTarget.meetingLink,
+          updatedAt: nowIso,
+          ...(notes ? { advocateNotes: notes } : {}),
+        }, { merge: true });
       }
     } catch (e) {
       console.warn('Firestore accept consultation failed:', e.message);
     }
 
-    nyaySetuDataService.addNotification({
-      title: `Consultation Confirmed!`,
-      message: `${advocateName} confirmed your ${target.mode} for ${target.dateTime}. Join Room link is now active.`,
-      category: 'consultations',
-      targetRoles: [target.requesterRole || 'client', 'citizen', 'client'],
-      clientEmail: target.clientEmail,
+    const reqResolved = resolveUserRecord({
+      uid: updatedTarget.citizenUid || updatedTarget.clientId || updatedTarget.clientUid,
+      email: updatedTarget.clientEmail,
+      name: updatedTarget.clientName,
+      role: updatedTarget.requesterRole || 'citizen',
+    });
+    const advResolved = resolveUserRecord({
+      uid: updatedTarget.advocateUid || updatedTarget.advocateId,
+      email: updatedTarget.advocateEmail,
+      name: advocateName || updatedTarget.advocateName,
+      role: 'advocate',
     });
 
+    if (reqResolved.uid || reqResolved.email) {
+      const targetRole = updatedTarget.requesterRole || 'citizen';
+      nyaySetuDataService.addNotification({
+        id: `notif_apt_accept_${aptId}`,
+        dedupeKey: `apt_accept_${aptId}`,
+        title: `Consultation Confirmed!`,
+        message: `${advocateName} confirmed your ${updatedTarget.mode} for ${updatedTarget.dateTime}. Join Room link is now active.`,
+        category: 'consultations',
+        notificationType: 'consultation_status',
+        senderUserId: advResolved.uid || updatedTarget.advocateUid || updatedTarget.advocateId || '',
+        senderRole: 'advocate',
+        senderName: advocateName || advResolved.name || updatedTarget.advocateName || 'Advocate',
+        senderEmail: advResolved.email || updatedTarget.advocateEmail || '',
+        recipientUserId: reqResolved.uid || updatedTarget.citizenUid || updatedTarget.clientId || '',
+        recipientEmail: reqResolved.email || updatedTarget.clientEmail || '',
+        recipientRole: targetRole,
+        targetRoles: [targetRole, 'citizen', 'client'],
+        clientEmail: reqResolved.email || updatedTarget.clientEmail || '',
+        clientUid: reqResolved.uid || updatedTarget.citizenUid || updatedTarget.clientId || '',
+        advocateEmail: advResolved.email || updatedTarget.advocateEmail || '',
+        advocateUid: advResolved.uid || updatedTarget.advocateUid || updatedTarget.advocateId || '',
+        relatedCaseId: updatedTarget.caseId || updatedTarget.caseNumber || null,
+        route: '/consultations',
+      });
+    }
+
     notifyDataChange('consultations', updated);
-    return target;
+    return updatedTarget;
   },
 
-  rejectConsultation: async (aptId, advocateName = 'Adv. Rajeshwar Rao', reason = '') => {
-    const raw = localStorage.getItem(CONSULTATIONS_KEY);
-    const list = raw ? JSON.parse(raw) : INITIAL_CONSULTATIONS;
-    const target = list.find((c) => c.id === aptId);
+  rejectConsultation: async (aptId, advocateName = 'Assigned Counsel', reason = '') => {
+    const list = nyaySetuDataService.readStoredConsultationsRaw();
+    let target = list.find((c) => c.id === aptId);
+    if (!target && db) {
+      try {
+        const snap = await getDoc(doc(db, 'consultations', aptId));
+        if (snap.exists()) {
+          target = { id: snap.id, ...snap.data() };
+        }
+      } catch (_) {}
+    }
     if (!target) return null;
 
-    target.status = 'Rejected';
-    target.rejectionReason = reason || 'Advocate unavailable due to clashing High Court cause list hearings.';
+    const nowIso = new Date().toISOString();
+    const rejectionReason = reason || 'Advocate unavailable due to clashing High Court cause list hearings.';
+    const updatedTarget = {
+      ...target,
+      status: 'Rejected',
+      rejectionReason,
+      updatedAt: nowIso,
+    };
 
-    const updated = list.map((c) => (c.id === aptId ? target : c));
+    const updated = [updatedTarget, ...list.filter((c) => c.id !== aptId)];
     localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(updated));
 
     try {
       if (db) {
-        await setDoc(doc(db, 'consultations', aptId), { status: 'Rejected', rejectionReason: target.rejectionReason }, { merge: true });
+        await setDoc(doc(db, 'consultations', aptId), {
+          status: 'Rejected',
+          rejectionReason,
+          updatedAt: nowIso,
+        }, { merge: true });
       }
     } catch (e) {
       console.warn('Firestore reject consultation failed:', e.message);
     }
 
-    nyaySetuDataService.addNotification({
-      title: `Consultation Request Declined`,
-      message: `${advocateName} was unable to accept slot for ${target.dateTime}. Reason: ${target.rejectionReason}`,
-      category: 'consultations',
-      targetRoles: [target.requesterRole || 'client', 'citizen', 'client'],
-      clientEmail: target.clientEmail,
+    const reqResolved = resolveUserRecord({
+      uid: updatedTarget.citizenUid || updatedTarget.clientId || updatedTarget.clientUid,
+      email: updatedTarget.clientEmail,
+      name: updatedTarget.clientName,
+      role: updatedTarget.requesterRole || 'citizen',
+    });
+    const advResolved = resolveUserRecord({
+      uid: updatedTarget.advocateUid || updatedTarget.advocateId,
+      email: updatedTarget.advocateEmail,
+      name: advocateName || updatedTarget.advocateName,
+      role: 'advocate',
     });
 
+    if (reqResolved.uid || reqResolved.email) {
+      const targetRole = updatedTarget.requesterRole || 'citizen';
+      nyaySetuDataService.addNotification({
+        id: `notif_apt_reject_${aptId}`,
+        dedupeKey: `apt_reject_${aptId}`,
+        title: `Consultation Request Declined`,
+        message: `${advocateName} was unable to accept slot for ${updatedTarget.dateTime}. Reason: ${rejectionReason}`,
+        category: 'consultations',
+        notificationType: 'consultation_status',
+        senderUserId: advResolved.uid || updatedTarget.advocateUid || updatedTarget.advocateId || '',
+        senderRole: 'advocate',
+        senderName: advocateName || advResolved.name || updatedTarget.advocateName || 'Advocate',
+        senderEmail: advResolved.email || updatedTarget.advocateEmail || '',
+        recipientUserId: reqResolved.uid || updatedTarget.citizenUid || updatedTarget.clientId || '',
+        recipientEmail: reqResolved.email || updatedTarget.clientEmail || '',
+        recipientRole: targetRole,
+        targetRoles: [targetRole, 'citizen', 'client'],
+        clientEmail: reqResolved.email || updatedTarget.clientEmail || '',
+        clientUid: reqResolved.uid || updatedTarget.citizenUid || updatedTarget.clientId || '',
+        advocateEmail: advResolved.email || updatedTarget.advocateEmail || '',
+        advocateUid: advResolved.uid || updatedTarget.advocateUid || updatedTarget.advocateId || '',
+        relatedCaseId: updatedTarget.caseId || updatedTarget.caseNumber || null,
+        route: '/consultations',
+      });
+    }
+
     notifyDataChange('consultations', updated);
-    return target;
+    return updatedTarget;
   },
 
   linkConsultationToCase: async (consultationId, caseDetails) => {
     if (!consultationId) return null;
-    const raw = localStorage.getItem(CONSULTATIONS_KEY);
-    const list = raw ? JSON.parse(raw) : INITIAL_CONSULTATIONS;
+    const list = nyaySetuDataService.readStoredConsultationsRaw();
     const target = list.find((c) => c.id === consultationId);
     if (!target) return null;
 
@@ -1582,6 +2012,7 @@ export const nyaySetuDataService = {
     target.caseId = caseDetails.id;
     target.caseNumber = caseDetails.caseNumber;
     target.linkedAt = new Date().toISOString();
+    target.updatedAt = target.linkedAt;
 
     const updated = list.map((c) => (c.id === consultationId ? target : c));
     localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(updated));
@@ -1593,6 +2024,7 @@ export const nyaySetuDataService = {
           caseId: caseDetails.id,
           caseNumber: caseDetails.caseNumber,
           linkedAt: target.linkedAt,
+          updatedAt: target.updatedAt,
         }, { merge: true });
       }
     } catch (e) {
@@ -1674,14 +2106,32 @@ export const nyaySetuDataService = {
         console.warn('Admin client sync note:', e.message);
       }
 
-      // Notify citizen of enabled client role
+      // Notify ONLY the linked citizen of enabled client role
+      const advResolved = resolveUserRecord({
+        uid: caseDetails.advocateUid || caseDetails.advocateId,
+        email: caseDetails.advocateEmail,
+        name: caseDetails.advocateName || caseDetails.advocate,
+        role: 'advocate',
+      });
       nyaySetuDataService.addNotification({
+        dedupeKey: `enable_client_${matchedUser.id}_${caseDetails.caseNumber || ''}`,
         title: 'Client Portal Access Enabled! ⚖️',
         message: `Your advocate ${caseDetails.advocateName || 'assigned counsel'} has filed Court Matter ${caseDetails.caseNumber || ''}. You can now access My Cases in the Client Portal.`,
         category: 'hearings',
+        notificationType: 'case_update',
+        senderUserId: advResolved.uid || caseDetails.advocateUid || '',
+        senderRole: 'advocate',
+        senderName: caseDetails.advocateName || advResolved.name || 'Advocate',
+        senderEmail: advResolved.email || caseDetails.advocateEmail || '',
+        recipientUserId: matchedUser.id || matchedUser.uid || '',
+        recipientEmail: matchedUser.email || '',
+        recipientRole: 'client',
         targetRoles: ['citizen', 'client'],
         clientEmail: matchedUser.email,
+        clientUid: matchedUser.id || matchedUser.uid || '',
+        relatedCaseId: caseDetails.id || caseDetails.caseNumber || null,
         caseNumber: caseDetails.caseNumber,
+        route: '/cases',
       });
 
       notifyDataChange('users', updatedUsers);
@@ -1740,110 +2190,479 @@ export const nyaySetuDataService = {
   },
 
   updateConsultationStatus: async (aptId, newStatus) => {
-    const raw = localStorage.getItem(CONSULTATIONS_KEY);
-    const list = raw ? JSON.parse(raw) : INITIAL_CONSULTATIONS;
-    const target = list.find((c) => c.id === aptId);
+    const list = nyaySetuDataService.readStoredConsultationsRaw();
+    let target = list.find((c) => c.id === aptId);
+    if (!target && db) {
+      try {
+        const snap = await getDoc(doc(db, 'consultations', aptId));
+        if (snap.exists()) {
+          target = { id: snap.id, ...snap.data() };
+        }
+      } catch (_) {}
+    }
     if (!target) return null;
 
-    target.status = newStatus;
-    const updated = list.map((c) => (c.id === aptId ? target : c));
+    const nowIso = new Date().toISOString();
+    const updatedTarget = { ...target, status: newStatus, updatedAt: nowIso };
+    const updated = [updatedTarget, ...list.filter((c) => c.id !== aptId)];
     localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(updated));
 
     try {
       if (db) {
-        await setDoc(doc(db, 'consultations', aptId), { ...target, status: newStatus }, { merge: true });
+        const cleanUpdate = Object.fromEntries(
+          Object.entries(updatedTarget).filter(([, v]) => v !== undefined)
+        );
+        await setDoc(doc(db, 'consultations', aptId), cleanUpdate, { merge: true });
       }
     } catch (e) {
       console.warn('Firestore update status failed:', e.message);
     }
 
-    // Workflow 1 & 5: Notify client or citizen
-    nyaySetuDataService.addNotification({
-      title: `Consultation ${newStatus}`,
-      message: `Your consultation with ${target.advocateName} on ${target.dateTime} is now marked as ${newStatus}.`,
-      category: 'consultations',
-      targetRoles: [target.requesterRole || 'client'],
-      clientEmail: target.clientEmail,
+    // Workflow 1 & 5: Notify ONLY the assigned client or citizen
+    const reqResolved = resolveUserRecord({
+      uid: updatedTarget.citizenUid || updatedTarget.clientId || updatedTarget.clientUid,
+      email: updatedTarget.clientEmail,
+      name: updatedTarget.clientName,
+      role: updatedTarget.requesterRole || 'citizen',
     });
+    const advResolved = resolveUserRecord({
+      uid: updatedTarget.advocateUid || updatedTarget.advocateId,
+      email: updatedTarget.advocateEmail,
+      name: updatedTarget.advocateName,
+      role: 'advocate',
+    });
+    const rRole = updatedTarget.requesterRole || 'citizen';
+
+    if (reqResolved.uid || reqResolved.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `apt_status_${aptId}_${newStatus}`,
+        title: `Consultation ${newStatus}`,
+        message: `Your consultation with ${updatedTarget.advocateName} on ${updatedTarget.dateTime} is now marked as ${newStatus}.`,
+        category: 'consultations',
+        notificationType: 'consultation_status',
+        senderUserId: advResolved.uid || updatedTarget.advocateUid || '',
+        senderRole: 'advocate',
+        senderName: updatedTarget.advocateName || advResolved.name || 'Advocate',
+        senderEmail: advResolved.email || updatedTarget.advocateEmail || '',
+        recipientUserId: reqResolved.uid || updatedTarget.citizenUid || updatedTarget.clientId || '',
+        recipientEmail: reqResolved.email || updatedTarget.clientEmail || '',
+        recipientRole: rRole,
+        targetRoles: [rRole, 'citizen', 'client'],
+        clientEmail: reqResolved.email || updatedTarget.clientEmail || '',
+        clientUid: reqResolved.uid || updatedTarget.citizenUid || updatedTarget.clientId || '',
+        relatedCaseId: updatedTarget.caseId || updatedTarget.caseNumber || null,
+        route: '/consultations',
+      });
+    }
 
     notifyDataChange('consultations', updated);
-    return target;
+    return updatedTarget;
   },
 
-  subscribeToConsultations: (onUpdate) => {
+  subscribeToConsultations: (onUpdate, options = {}) => {
     try {
-      if (!db) return () => {};
+      if (!db) {
+        if (typeof onUpdate === 'function') {
+          onUpdate(nyaySetuDataService.readStoredConsultationsRaw());
+        }
+        return () => {};
+      }
+
       const consultationsCol = collection(db, 'consultations');
-      const unsubscribe = onSnapshot(
-        consultationsCol,
-        (snapshot) => {
-          const remoteList = [];
-          snapshot.forEach((docSnap) => {
-            if (docSnap.exists()) {
-              remoteList.push({ id: docSnap.id, ...docSnap.data() });
+      const queries = [];
+
+      if (options?.role === 'advocate') {
+        const uid = options.advocateUid ? String(options.advocateUid).trim() : '';
+        const id = options.advocateId ? String(options.advocateId).trim() : '';
+        const email = (options.advocateEmail || '').toLowerCase().trim();
+        if (uid) queries.push(query(consultationsCol, where('advocateUid', '==', uid)));
+        if (id && id !== uid) queries.push(query(consultationsCol, where('advocateId', '==', id)));
+        if (email) queries.push(query(consultationsCol, where('advocateEmail', '==', email)));
+      } else if (options?.role === 'citizen' || options?.role === 'client') {
+        const uid = options.userUid ? String(options.userUid).trim() : '';
+        const email = (options.userEmail || '').toLowerCase().trim();
+        if (uid) queries.push(query(consultationsCol, where('citizenUid', '==', uid)));
+        if (uid) queries.push(query(consultationsCol, where('clientId', '==', uid)));
+        if (email) queries.push(query(consultationsCol, where('clientEmail', '==', email)));
+      }
+
+      if (queries.length === 0) {
+        queries.push(consultationsCol);
+      }
+
+      const queryBuckets = new Map();
+      const unsubscribes = [];
+
+      const flushMerged = () => {
+        const remoteMap = new Map();
+        queryBuckets.forEach((docsArr) => {
+          docsArr.forEach((item) => {
+            if (item && !isLegacySeedConsultation(item)) {
+              remoteMap.set(item.id, item);
             }
           });
-          if (remoteList.length > 0) {
-            const raw = localStorage.getItem(CONSULTATIONS_KEY);
-            const localList = raw ? JSON.parse(raw) : INITIAL_CONSULTATIONS;
-            const mergedMap = new Map();
-            localList.forEach((item) => mergedMap.set(item.id, item));
-            remoteList.forEach((item) => mergedMap.set(item.id, { ...(mergedMap.get(item.id) || {}), ...item }));
-            const merged = Array.from(mergedMap.values());
-            localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(merged));
-            notifyDataChange('consultations', merged);
-            if (onUpdate) onUpdate(merged);
+        });
+
+        const localList = nyaySetuDataService.readStoredConsultationsRaw();
+        const mergedMap = new Map();
+        localList.forEach((item) => mergedMap.set(item.id, item));
+        remoteMap.forEach((item) => mergedMap.set(item.id, { ...(mergedMap.get(item.id) || {}), ...item }));
+        const merged = Array.from(mergedMap.values());
+        try {
+          localStorage.setItem(CONSULTATIONS_KEY, JSON.stringify(merged));
+        } catch (_) {}
+        if (typeof onUpdate === 'function') onUpdate(merged);
+      };
+
+      queries.forEach((q, idx) => {
+        const unsub = onSnapshot(
+          q,
+          (snapshot) => {
+            const docsArr = [];
+            snapshot.forEach((docSnap) => {
+              if (docSnap.exists()) {
+                docsArr.push({ id: docSnap.id, ...docSnap.data() });
+              }
+            });
+            queryBuckets.set(idx, docsArr);
+            flushMerged();
+          },
+          (error) => {
+            console.warn('Consultations onSnapshot listener error:', error?.message || error);
+            if (typeof options?.onError === 'function') {
+              options.onError(error);
+            }
           }
-        },
-        (error) => {
-          console.warn('Consultations onSnapshot listener error:', error.message);
-        }
-      );
-      return unsubscribe;
+        );
+        unsubscribes.push(unsub);
+      });
+
+      return () => {
+        unsubscribes.forEach((u) => {
+          if (typeof u === 'function') u();
+        });
+      };
     } catch (e) {
       console.warn('subscribeToConsultations setup failed:', e.message);
+      if (typeof options?.onError === 'function') {
+        options.onError(e);
+      }
       return () => {};
     }
   },
 
-  // --- DOCUMENTS (Workflow 4) ---
-  getDocuments: (role, clientEmail, advocateEmail = null, clientUid = null, advocateUid = null) => {
+  // --- DOCUMENTS (Workflow 4 - Strict Role & Case Ownership Isolation) ---
+  readStoredDocumentsRaw: () => {
     try {
       const data = localStorage.getItem(DOCUMENTS_KEY);
-      const list = data ? JSON.parse(data) : INITIAL_DOCUMENTS;
-      if (!data) localStorage.setItem(DOCUMENTS_KEY, JSON.stringify(INITIAL_DOCUMENTS));
+      if (!data) {
+        localStorage.setItem(DOCUMENTS_KEY, JSON.stringify(INITIAL_DOCUMENTS));
+        return INITIAL_DOCUMENTS;
+      }
+      const parsed = JSON.parse(data);
+      if (!Array.isArray(parsed)) return [];
+      const seedIds = new Set(INITIAL_DOCUMENTS.map((s) => s.id));
+      let mutated = false;
+      const normalized = parsed.map((d) => {
+        if (!d) return d;
+        // Backfill legacy cached demo records that previously lacked owner fields
+        if (seedIds.has(d.id) && !d.advocateEmail && !d.advocateUid && !d.advocateId) {
+          const seedMatch = INITIAL_DOCUMENTS.find((s) => s.id === d.id);
+          if (seedMatch) {
+            mutated = true;
+            return { ...seedMatch, ...d, advocateId: seedMatch.advocateId, advocateUid: seedMatch.advocateUid, sharedWithAdvocateId: seedMatch.sharedWithAdvocateId, advocateEmail: seedMatch.advocateEmail, clientId: d.clientId || seedMatch.clientId, clientUid: d.clientUid || seedMatch.clientUid, accessPermissions: d.accessPermissions || seedMatch.accessPermissions };
+          }
+        }
+        return d;
+      });
+      if (mutated) {
+        try {
+          localStorage.setItem(DOCUMENTS_KEY, JSON.stringify(normalized));
+        } catch (_) {}
+      }
+      return normalized;
+    } catch (_) {
+      return [];
+    }
+  },
 
-      if (role === 'all') return list;
+  canUserAccessDocument: (d, { role = '', userId = '', userEmail = '', userName = '', assignedCases = null } = {}) => {
+    if (!d) return false;
+    const normRole = String(role || '').toLowerCase().trim();
+    if (normRole === 'all' || normRole === 'admin') return true;
+
+    const uidTerm = String(userId || '').trim();
+    const emailTerm = String(userEmail || '').toLowerCase().trim();
+    const nameTerm = String(userName || '').toLowerCase().trim();
+    if (!uidTerm && !emailTerm) return false;
+
+    const allowedIds = Array.isArray(d.accessPermissions?.allowedUserIds)
+      ? d.accessPermissions.allowedUserIds.map((id) => String(id).trim()).filter(Boolean)
+      : [];
+
+    const docAdvIds = [d.advocateUid, d.advocateId, d.sharedWithAdvocateId]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+    const docAdvEmail = String(d.advocateEmail || '').toLowerCase().trim();
+    const docAdvName = String(d.advocateName || '').toLowerCase().trim();
+
+    const docClientIds = [d.clientUid, d.clientId, d.citizenId, d.citizenUid]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+    const docClientEmail = String(d.clientEmail || '').toLowerCase().trim();
+    const uploaderId = String(d.uploadedByUserId || d.ownerId || '').trim();
+
+    const casesForUser = Array.isArray(assignedCases)
+      ? assignedCases
+      : normRole === 'advocate'
+      ? nyaySetuDataService.getCasesForAdvocate(emailTerm || nameTerm, uidTerm)
+      : nyaySetuDataService.getCasesForClient(emailTerm, emailTerm === 'sunil.patil@vardhaman.in', uidTerm);
+
+    const caseNumbers = new Set(casesForUser.map((c) => String(c.caseNumber || '').trim()).filter(Boolean));
+    const caseIds = new Set(casesForUser.map((c) => String(c.id || c.internalCaseId || '').trim()).filter(Boolean));
+    const docCaseId = String(d.caseId || '').trim();
+    const docCaseNumber = String(d.caseNumber || '').trim();
+    const matchesAssignedCase =
+      (docCaseId && caseIds.has(docCaseId)) || (docCaseNumber && caseNumbers.has(docCaseNumber));
+
+    if (normRole === 'advocate') {
+      const uidMatched = Boolean(uidTerm && (docAdvIds.includes(uidTerm) || (uploaderId === uidTerm && d.uploadedByRole === 'advocate') || allowedIds.includes(uidTerm)));
+      const emailMatched = Boolean(emailTerm && docAdvEmail && docAdvEmail === emailTerm);
+      const nameMatched = Boolean(!docAdvEmail && docAdvIds.length === 0 && nameTerm && docAdvName && docAdvName === nameTerm);
+
+      // Explicitly block documents belonging to another advocate
+      const belongsToOtherAdvocate =
+        (docAdvEmail && emailTerm && docAdvEmail !== emailTerm && !uidMatched) ||
+        (docAdvIds.length > 0 && uidTerm && !docAdvIds.includes(uidTerm) && !emailMatched);
+      if (belongsToOtherAdvocate) return false;
+
+      if (uidMatched || emailMatched || nameMatched) return true;
+      // Allow client-uploaded documents attached to one of this Advocate's own assigned cases
+      if (matchesAssignedCase && (!docAdvEmail || docAdvEmail === emailTerm) && (docAdvIds.length === 0 || (uidTerm && docAdvIds.includes(uidTerm)))) {
+        return true;
+      }
+      return false;
+    }
+
+    if (normRole === 'citizen') {
+      // Citizens must NEVER see Advocate/Client documents unless a legal case has been created assigning this Citizen
+      if (!casesForUser || casesForUser.length === 0) return false;
+      if (!matchesAssignedCase) return false;
+      if (d.noticeStatus === 'draft' || d.noticeStatus === 'reviewed' || d.sharingStatus === 'Not Shared' || d.isConfidential === true || d.isSharedWithClient === false) return false;
+      if (d.accessPermissions && d.accessPermissions.citizenAccessAllowed === false && d.accessPermissions.clientAccessAllowed === false) {
+        return false;
+      }
+      const uidMatched = Boolean(uidTerm && (docClientIds.includes(uidTerm) || uploaderId === uidTerm || allowedIds.includes(uidTerm)));
+      const emailMatched = Boolean(emailTerm && docClientEmail && docClientEmail === emailTerm);
+      return uidMatched || emailMatched;
+    }
+
+    if (normRole === 'client') {
+      const isUploader = Boolean(uidTerm && uploaderId === uidTerm);
+      if (!isUploader) {
+        if (d.noticeStatus === 'draft' || d.noticeStatus === 'reviewed' || d.sharingStatus === 'Not Shared' || d.isConfidential === true || d.isSharedWithClient === false) return false;
+        if (d.accessPermissions && d.accessPermissions.clientAccessAllowed === false) return false;
+      }
+
+      const uidMatched = Boolean(uidTerm && (docClientIds.includes(uidTerm) || uploaderId === uidTerm || allowedIds.includes(uidTerm)));
+      const emailMatched = Boolean(emailTerm && docClientEmail && docClientEmail === emailTerm);
+
+      // Explicitly block documents belonging to another client
+      const belongsToOtherClient =
+        (docClientEmail && emailTerm && docClientEmail !== emailTerm && !uidMatched) ||
+        (docClientIds.length > 0 && uidTerm && !docClientIds.includes(uidTerm) && !emailMatched);
+      if (belongsToOtherClient) return false;
+
+      if (uidMatched || emailMatched) return true;
+      if (matchesAssignedCase && (!docClientEmail || docClientEmail === emailTerm)) return true;
+      return false;
+    }
+
+    return false;
+  },
+
+  filterDocumentsForUser: (docs, userOpts = {}) => {
+    if (!Array.isArray(docs)) return [];
+    const normRole = String(userOpts?.role || '').toLowerCase().trim();
+    if (normRole === 'all' || normRole === 'admin') return docs;
+
+    const uidTerm = String(userOpts?.userId || '').trim();
+    const emailTerm = String(userOpts?.userEmail || '').toLowerCase().trim();
+    const nameTerm = String(userOpts?.userName || '').toLowerCase().trim();
+    const assignedCases =
+      normRole === 'advocate'
+        ? nyaySetuDataService.getCasesForAdvocate(emailTerm || nameTerm, uidTerm)
+        : nyaySetuDataService.getCasesForClient(emailTerm, emailTerm === 'sunil.patil@vardhaman.in', uidTerm);
+
+    return docs.filter((d) =>
+      nyaySetuDataService.canUserAccessDocument(d, {
+        role: normRole,
+        userId: uidTerm,
+        userEmail: emailTerm,
+        userName: nameTerm,
+        assignedCases,
+      })
+    );
+  },
+
+  getDocuments: (roleOrOpts, clientEmail = null, advocateEmail = null, clientUid = null, advocateUid = null) => {
+    try {
+      const list = nyaySetuDataService.readStoredDocumentsRaw();
+
+      if (roleOrOpts && typeof roleOrOpts === 'object') {
+        const { role = '', userId = '', userEmail = '', userName = '' } = roleOrOpts;
+        if (role === 'all' || role === 'admin') return list;
+        return nyaySetuDataService.filterDocumentsForUser(list, { role, userId, userEmail, userName });
+      }
+
+      const role = roleOrOpts;
+      if (role === 'all' || role === 'admin') return list;
 
       if (role === 'advocate') {
-        if (!advocateEmail && !advocateUid) return list;
-        const advEmailTerm = (advocateEmail || '').toLowerCase().trim();
-        const advUidTerm = advocateUid ? String(advocateUid).trim() : '';
-
-        return list.filter((d) => {
-          // If document was not linked to specific advocate or matches this advocate
-          if (!d.advocateEmail && !d.advocateId && !d.advocateUid) return true;
-          const matchEmail = advEmailTerm && d.advocateEmail && d.advocateEmail.toLowerCase().trim() === advEmailTerm;
-          const matchUid = advUidTerm && (d.advocateId === advUidTerm || d.advocateUid === advUidTerm);
-          return matchEmail || matchUid;
+        if (!advocateEmail && !advocateUid) return [];
+        return nyaySetuDataService.filterDocumentsForUser(list, {
+          role: 'advocate',
+          userId: advocateUid || '',
+          userEmail: advocateEmail || '',
         });
       }
 
-      if (clientEmail || clientUid) {
-        const emailTerm = (clientEmail || '').toLowerCase().trim();
-        const uidTerm = clientUid ? String(clientUid).trim() : '';
-        return list.filter((d) => {
-          const matchEmail = emailTerm && (
-            (d.clientEmail && d.clientEmail.toLowerCase().trim() === emailTerm) ||
-            (d.clientName && d.clientName.toLowerCase().trim().includes(emailTerm))
-          );
-          const matchUid = uidTerm && (d.clientId === uidTerm || d.clientUid === uidTerm);
-          return matchEmail || matchUid;
+      if (role === 'citizen') {
+        if (!clientEmail && !clientUid) return [];
+        return nyaySetuDataService.filterDocumentsForUser(list, {
+          role: 'citizen',
+          userId: clientUid || '',
+          userEmail: clientEmail || '',
         });
       }
-      return list;
+
+      if (role === 'client' || clientEmail || clientUid) {
+        if (!clientEmail && !clientUid) return [];
+        return nyaySetuDataService.filterDocumentsForUser(list, {
+          role: 'client',
+          userId: clientUid || '',
+          userEmail: clientEmail || '',
+        });
+      }
+
+      return [];
+    } catch (_) {
+      return [];
+    }
+  },
+
+  subscribeToDocuments: ({ role = '', userId = '', userEmail = '', userName = '' } = {}, onUpdate) => {
+    const normRole = String(role || '').toLowerCase().trim();
+    const uidTerm = String(userId || auth?.currentUser?.uid || '').trim();
+    const emailTerm = String(userEmail || auth?.currentUser?.email || '').toLowerCase().trim();
+    const scopeOpts = { role: normRole, userId: uidTerm, userEmail: emailTerm, userName };
+
+    const emitLocalFiltered = () => {
+      if (typeof onUpdate === 'function') {
+        onUpdate(nyaySetuDataService.getDocuments(scopeOpts));
+      }
+    };
+
+    try {
+      if (!db || (!uidTerm && !emailTerm && normRole !== 'admin')) {
+        emitLocalFiltered();
+        return () => {};
+      }
+
+      const docsCol = collection(db, 'documents');
+      const queries = [];
+
+      if (normRole === 'admin') {
+        queries.push(docsCol);
+      } else if (normRole === 'advocate') {
+        if (uidTerm) {
+          queries.push(query(docsCol, where('advocateUid', '==', uidTerm)));
+          queries.push(query(docsCol, where('advocateId', '==', uidTerm)));
+          queries.push(query(docsCol, where('sharedWithAdvocateId', '==', uidTerm)));
+          queries.push(query(docsCol, where('uploadedByUserId', '==', uidTerm)));
+          queries.push(query(docsCol, where('accessPermissions.allowedUserIds', 'array-contains', uidTerm)));
+        }
+        if (emailTerm) {
+          queries.push(query(docsCol, where('advocateEmail', '==', emailTerm)));
+        }
+      } else if (normRole === 'client' || normRole === 'citizen') {
+        if (uidTerm) {
+          queries.push(query(docsCol, where('clientUid', '==', uidTerm)));
+          queries.push(query(docsCol, where('clientId', '==', uidTerm)));
+          queries.push(query(docsCol, where('citizenId', '==', uidTerm)));
+          queries.push(query(docsCol, where('ownerId', '==', uidTerm)));
+          queries.push(query(docsCol, where('uploadedByUserId', '==', uidTerm)));
+          queries.push(query(docsCol, where('accessPermissions.allowedUserIds', 'array-contains', uidTerm)));
+        }
+        if (emailTerm) {
+          queries.push(query(docsCol, where('clientEmail', '==', emailTerm)));
+        }
+      }
+
+      if (queries.length === 0) {
+        emitLocalFiltered();
+        return () => {};
+      }
+
+      const queryBuckets = new Map();
+      const unsubscribes = [];
+
+      const flushMerged = () => {
+        const remoteMap = new Map();
+        queryBuckets.forEach((docsArr) => {
+          docsArr.forEach((item) => {
+            if (item && item.id) remoteMap.set(item.id, item);
+          });
+        });
+
+        const localList = nyaySetuDataService.readStoredDocumentsRaw();
+        const mergedMap = new Map();
+        localList.forEach((item) => mergedMap.set(item.id, item));
+        remoteMap.forEach((item) => {
+          mergedMap.set(item.id, { ...(mergedMap.get(item.id) || {}), ...item });
+        });
+        const mergedAll = Array.from(mergedMap.values());
+        try {
+          localStorage.setItem(DOCUMENTS_KEY, JSON.stringify(mergedAll));
+        } catch (_) {}
+
+        if (typeof onUpdate === 'function') {
+          onUpdate(nyaySetuDataService.filterDocumentsForUser(mergedAll, scopeOpts));
+        }
+      };
+
+      // Deliver immediate local scoped view before Firestore snapshots arrive
+      emitLocalFiltered();
+
+      queries.forEach((q, idx) => {
+        const unsub = onSnapshot(
+          q,
+          (snapshot) => {
+            const docsArr = [];
+            snapshot.forEach((docSnap) => {
+              if (docSnap.exists()) {
+                docsArr.push({ id: docSnap.id, documentId: docSnap.id, ...docSnap.data() });
+              }
+            });
+            queryBuckets.set(idx, docsArr);
+            flushMerged();
+          },
+          (error) => {
+            console.warn('Documents onSnapshot listener note:', error?.message || error);
+          }
+        );
+        unsubscribes.push(unsub);
+      });
+
+      return () => {
+        unsubscribes.forEach((u) => {
+          if (typeof u === 'function') u();
+        });
+      };
     } catch (e) {
-      return INITIAL_DOCUMENTS;
+      console.warn('subscribeToDocuments setup note:', e.message);
+      emitLocalFiltered();
+      return () => {};
     }
   },
 
@@ -2103,26 +2922,131 @@ export const nyaySetuDataService = {
   },
 
   shareDocument: async (docData) => {
-    const list = nyaySetuDataService.getDocuments('all');
+    const list = nyaySetuDataService.readStoredDocumentsRaw();
     const status = docData.status || (docData.sharedBy === 'client' ? 'Pending' : 'Reviewed');
-    const docId = docData.id || `doc-${Date.now()}`;
+    const docId = docData.documentId || docData.id || `doc-${Date.now()}`;
+    const documentTitle = (docData.documentTitle || docData.title || 'Untitled Document').trim();
 
     // Store original file in IndexedDB for instant, unlimited-quota binary download
     if (docData.rawFile) {
       await saveFileToIDB(docId, docData.rawFile, {
-        title: docData.title,
+        title: documentTitle,
         caseNumber: docData.caseNumber,
         category: docData.category,
       });
     }
 
+    // Resolve authoritative case & user IDs before writing to localStorage / Firestore
+    const linkedCase = (nyaySetuDataService.getCases() || []).find(
+      (c) => (docData.caseId && (c.id === docData.caseId || c.internalCaseId === docData.caseId)) || (docData.caseNumber && c.caseNumber === docData.caseNumber)
+    );
+    const resolvedClient = resolveUserRecord({
+      uid: docData.clientUid || docData.clientId || linkedCase?.clientUid || linkedCase?.clientId,
+      email: docData.clientEmail || linkedCase?.clientEmail,
+      name: docData.clientName || linkedCase?.clientName || linkedCase?.client,
+      role: 'client',
+    });
+    const resolvedAdvocate = resolveUserRecord({
+      uid: docData.advocateUid || docData.advocateId || docData.sharedWithAdvocateId || linkedCase?.advocateUid || linkedCase?.advocateId,
+      email: docData.advocateEmail || linkedCase?.advocateEmail,
+      name: docData.advocateName || linkedCase?.advocateName || linkedCase?.advocate,
+      role: 'advocate',
+    });
+
+    const authUid = auth?.currentUser?.uid ? String(auth.currentUser.uid).trim() : '';
+    const uploadedByRole = (docData.uploadedByRole || docData.sharedBy || 'advocate').toLowerCase();
+    const uploadedByUserId = String(
+      docData.uploadedByUserId ||
+        docData.ownerId ||
+        authUid ||
+        (uploadedByRole === 'advocate' ? resolvedAdvocate.uid : resolvedClient.uid) ||
+        ''
+    ).trim();
+
+    const finalAdvocateId = String(
+      docData.advocateUid ||
+        docData.advocateId ||
+        docData.sharedWithAdvocateId ||
+        resolvedAdvocate.uid ||
+        (uploadedByRole === 'advocate' ? uploadedByUserId : '')
+    ).trim();
+    const finalAdvocateEmail = String(
+      docData.advocateEmail || resolvedAdvocate.email || ''
+    ).toLowerCase().trim();
+
+    const finalClientId = String(
+      docData.clientUid ||
+        docData.clientId ||
+        resolvedClient.uid ||
+        (uploadedByRole === 'client' ? uploadedByUserId : '')
+    ).trim();
+    const finalClientEmail = String(
+      docData.clientEmail || resolvedClient.email || ''
+    ).toLowerCase().trim();
+
+    const finalCitizenId = String(
+      docData.citizenId ||
+        linkedCase?.citizenId ||
+        linkedCase?.citizenUid ||
+        ''
+    ).trim();
+
+    const resolvedCaseId = String(
+      docData.caseId || linkedCase?.id || linkedCase?.internalCaseId || docData.caseNumber || ''
+    ).trim();
+
+    const clientAccessAllowed = docData.isSharedWithClient !== false && docData.isConfidential !== true && docData.noticeStatus !== 'draft' && docData.noticeStatus !== 'reviewed' && docData.sharingStatus !== 'Not Shared';
+    const citizenAccessAllowed = Boolean(resolvedCaseId && finalCitizenId && clientAccessAllowed);
+    const allowedUserIds = Array.from(
+      new Set([uploadedByUserId, finalAdvocateId, clientAccessAllowed ? finalClientId : '', citizenAccessAllowed ? finalCitizenId : ''].filter(Boolean))
+    );
+
+    const createdIso = docData.createdAt || new Date().toISOString();
+    const resolvedFileUrl = docData.pdfUrl || docData.fileURL || docData.fileUrl || '';
+    const resolvedStoragePath = docData.storagePath || '';
+
     const newDoc = {
       ...docData,
       id: docId,
+      documentId: docId,
+      title: documentTitle,
+      documentTitle,
+      category: docData.category || 'Case Documents',
+      uploadedByUserId,
+      uploadedByRole,
+      ownerId: docData.ownerId || uploadedByUserId,
+      advocateId: finalAdvocateId,
+      advocateUid: finalAdvocateId,
+      sharedWithAdvocateId: finalAdvocateId,
+      advocateEmail: finalAdvocateEmail,
+      advocateName: docData.advocateName || resolvedAdvocate.name || linkedCase?.advocateName || linkedCase?.advocate || '',
+      clientId: finalClientId,
+      clientUid: finalClientId,
+      clientEmail: finalClientEmail,
+      clientName: docData.clientName || resolvedClient.name || linkedCase?.clientName || linkedCase?.client || '',
+      citizenId: finalCitizenId,
+      caseId: resolvedCaseId,
+      caseNumber: docData.caseNumber || linkedCase?.caseNumber || '',
+      fileUrl: resolvedFileUrl,
+      fileURL: resolvedFileUrl,
+      storagePath: resolvedStoragePath,
+      sharedBy: uploadedByRole,
+      isSharedWithClient: clientAccessAllowed,
       status,
       date: docData.date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      createdAt: createdIso,
+      updatedAt: new Date().toISOString(),
       encrypted: true,
       checksum: docData.checksum || 'a' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15),
+      accessPermissions: docData.accessPermissions || {
+        advocateId: finalAdvocateId,
+        clientId: finalClientId,
+        citizenId: finalCitizenId,
+        uploadedByUserId,
+        allowedUserIds,
+        clientAccessAllowed,
+        citizenAccessAllowed,
+      },
     };
     // Strip rawFile from localStorage and Firestore metadata
     delete newDoc.rawFile;
@@ -2149,37 +3073,78 @@ export const nyaySetuDataService = {
       console.warn('Firestore document save note:', e.message);
     }
 
-    // Workflow 4: Notify the counter-party
     if (newDoc.isLegalNotice) {
-      nyaySetuDataService.addNotification({
-        title: `📜 Statutory Notice: ${newDoc.refNo || newDoc.id}`,
-        message: `Legal Demand Notice for ${newDoc.clientName} against ${newDoc.opponentName || 'opponent'} has been saved in the Encrypted Vault.`,
-        category: 'documents',
-        targetRoles: ['client', 'advocate'],
-        clientEmail: newDoc.clientEmail || 'sunil.patil@vardhaman.in',
-      });
+      if (clientAccessAllowed && !docData.suppressNoticeNotification && (resolvedClient.uid || resolvedClient.email)) {
+        await nyaySetuDataService.addNotification({
+          dedupeKey: `doc_notice_${newDoc.id}`,
+          title: `📜 Legal Notice Shared: ${newDoc.refNo || newDoc.id}`,
+          message: `${newDoc.advocateName || resolvedAdvocate.name || 'Your Advocate'} shared Statutory Legal Notice "${newDoc.title}" with you.`,
+          category: 'documents',
+          notificationType: 'legal_notice',
+          senderUserId: resolvedAdvocate.uid || '',
+          senderRole: 'advocate',
+          senderName: resolvedAdvocate.name || newDoc.advocateName || 'Advocate',
+          senderEmail: resolvedAdvocate.email || '',
+          recipientUserId: resolvedClient.uid || '',
+          recipientEmail: resolvedClient.email || '',
+          recipientRole: 'client',
+          targetRoles: ['client'],
+          clientEmail: resolvedClient.email || '',
+          clientUid: resolvedClient.uid || '',
+          relatedCaseId: newDoc.caseId || newDoc.caseNumber || null,
+          caseNumber: newDoc.caseNumber,
+          docId: newDoc.id,
+          route: '/documents',
+        });
+      }
     } else if (newDoc.sharedBy === 'advocate') {
+      if (resolvedClient.uid || resolvedClient.email) {
+        nyaySetuDataService.addNotification({
+          dedupeKey: `doc_adv_share_${newDoc.id}`,
+          title: `New Document Shared`,
+          message: `${newDoc.advocateName || resolvedAdvocate.name || 'Advocate'} shared "${newDoc.title}" for case ${newDoc.caseNumber || 'court file'}.`,
+          category: 'ecourts',
+          notificationType: 'document_upload',
+          senderUserId: resolvedAdvocate.uid || '',
+          senderRole: 'advocate',
+          senderName: newDoc.advocateName || resolvedAdvocate.name || 'Advocate',
+          senderEmail: resolvedAdvocate.email || '',
+          recipientUserId: resolvedClient.uid || '',
+          recipientEmail: resolvedClient.email || '',
+          recipientRole: 'client',
+          targetRoles: ['client'],
+          clientEmail: resolvedClient.email || '',
+          clientUid: resolvedClient.uid || '',
+          relatedCaseId: newDoc.caseId || newDoc.caseNumber || null,
+          caseNumber: newDoc.caseNumber,
+          docId: newDoc.id,
+          route: '/documents',
+        });
+      }
+    } else if (resolvedAdvocate.uid || resolvedAdvocate.email) {
+      // Client uploaded document -> notify ONLY the assigned Advocate!
       nyaySetuDataService.addNotification({
-        title: `New Document Shared`,
-        message: `${newDoc.advocateName || 'Advocate'} shared "${newDoc.title}" for case ${newDoc.caseNumber || 'court file'}.`,
-        category: 'ecourts',
-        targetRoles: ['client'],
-        clientEmail: newDoc.clientEmail,
-        caseNumber: newDoc.caseNumber,
-      });
-    } else {
-      // Client uploaded document -> notify assigned Advocate!
-      nyaySetuDataService.addNotification({
+        id: `notif_doc_cli_${newDoc.id}`,
+        dedupeKey: `doc_cli_upload_${newDoc.id}`,
         title: `Client Uploaded Document: ${newDoc.title}`,
-        message: `Client ${newDoc.clientName || 'Client'} uploaded "${newDoc.title}" (${newDoc.category}) for case ${newDoc.caseNumber || 'assigned file'}. Status: Pending review.`,
+        message: `Client ${newDoc.clientName || resolvedClient.name || 'Client'} uploaded "${newDoc.title}" (${newDoc.category}) for case ${newDoc.caseNumber || 'assigned file'}. Status: Pending review.`,
         category: 'ecourts',
         type: 'document',
+        notificationType: 'document_upload',
+        senderUserId: resolvedClient.uid || newDoc.clientId || '',
+        senderRole: 'client',
+        senderName: newDoc.clientName || resolvedClient.name || 'Client',
+        senderEmail: resolvedClient.email || newDoc.clientEmail || '',
+        recipientUserId: resolvedAdvocate.uid || '',
+        recipientEmail: resolvedAdvocate.email || '',
+        recipientRole: 'advocate',
         targetRoles: ['advocate'],
-        advocateUid: newDoc.advocateId || newDoc.advocateUid || 'usr_adv_1',
-        advocateEmail: newDoc.advocateEmail || 'rajeshwar.rao@nyaysetu.in',
-        clientName: newDoc.clientName,
-        clientEmail: newDoc.clientEmail,
-        clientUid: newDoc.clientId,
+        advocateUid: resolvedAdvocate.uid || '',
+        advocateEmail: resolvedAdvocate.email || '',
+        clientName: newDoc.clientName || resolvedClient.name || '',
+        clientEmail: resolvedClient.email || newDoc.clientEmail || '',
+        clientUid: resolvedClient.uid || newDoc.clientId || '',
+        relatedCaseId: newDoc.caseId || newDoc.caseNumber || null,
         caseNumber: newDoc.caseNumber,
         docId: newDoc.id,
         route: '/documents',
@@ -2222,35 +3187,96 @@ export const nyaySetuDataService = {
       console.warn('Firestore update document status warning:', e.message);
     }
 
-    nyaySetuDataService.addNotification({
-      title: `Document ${newStatus}: "${target.title}"`,
-      message: remarks ? `Advocate remarks: ${remarks}` : `Your uploaded document "${target.title}" for case ${target.caseNumber} is now marked as "${newStatus}".`,
-      category: 'ecourts',
-      type: 'document_status',
-      targetRoles: ['client'],
-      clientEmail: target.clientEmail,
-      clientUid: target.clientId || target.clientUid,
-      caseNumber: target.caseNumber,
-      docId: target.id,
-      priority: newStatus === 'Correction Required' ? 'urgent' : 'normal',
-      time: 'Just now',
-      isRead: false,
+    const resolvedClient = resolveUserRecord({
+      uid: target.clientUid || target.clientId,
+      email: target.clientEmail,
+      name: target.clientName,
+      role: 'client',
     });
+    const resolvedAdvocate = resolveUserRecord({
+      uid: target.advocateUid || target.advocateId,
+      email: target.advocateEmail,
+      name: target.advocateName,
+      role: 'advocate',
+    });
+
+    if (resolvedClient.uid || resolvedClient.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `doc_status_${target.id}_${newStatus}`,
+        title: `Document ${newStatus}: "${target.title}"`,
+        message: remarks ? `Advocate remarks: ${remarks}` : `Your uploaded document "${target.title}" for case ${target.caseNumber} is now marked as "${newStatus}".`,
+        category: 'ecourts',
+        type: 'document_status',
+        notificationType: 'document_status',
+        senderUserId: resolvedAdvocate.uid || '',
+        senderRole: 'advocate',
+        senderName: resolvedAdvocate.name || target.advocateName || 'Advocate',
+        senderEmail: resolvedAdvocate.email || '',
+        recipientUserId: resolvedClient.uid || target.clientId || target.clientUid || '',
+        recipientEmail: resolvedClient.email || target.clientEmail || '',
+        recipientRole: 'client',
+        targetRoles: ['client'],
+        clientEmail: resolvedClient.email || target.clientEmail || '',
+        clientUid: resolvedClient.uid || target.clientId || target.clientUid || '',
+        relatedCaseId: target.caseId || target.caseNumber || null,
+        caseNumber: target.caseNumber,
+        docId: target.id,
+        route: '/documents',
+        priority: newStatus === 'Correction Required' ? 'urgent' : 'normal',
+        time: 'Just now',
+        isRead: false,
+      });
+    }
 
     notifyDataChange('documents', updated);
     return target;
   },
 
-  downloadDocumentFile: async (doc) => {
-    if (!doc) return false;
+  deleteDocument: async (docId, caller = {}) => {
+    if (!docId) return false;
+    const list = nyaySetuDataService.readStoredDocumentsRaw();
+    const target = list.find((d) => d.id === docId || d.documentId === docId);
+
+    if (target && caller && (caller.role || caller.userId || caller.userEmail)) {
+      const canAccess = nyaySetuDataService.canUserAccessDocument(target, caller);
+      if (!canAccess) {
+        throw new Error('Unauthorized: You do not have permission to delete this document.');
+      }
+    }
+
+    const updated = list.filter((d) => d.id !== docId && d.documentId !== docId);
+    try {
+      localStorage.setItem(DOCUMENTS_KEY, JSON.stringify(updated));
+    } catch (_) {}
+
+    await deleteFileFromIDB(docId);
+
+    try {
+      if (db) {
+        await deleteDoc(doc(db, 'documents', docId));
+      }
+    } catch (e) {
+      console.warn('Firestore delete document note:', e.message);
+    }
+
+    notifyDataChange('documents', updated);
+    return true;
+  },
+
+  downloadDocumentFile: async (docRecord, caller = null) => {
+    if (!docRecord) return false;
+    if (caller && !nyaySetuDataService.canUserAccessDocument(docRecord, caller)) {
+      throw new Error('Unauthorized: You do not have permission to download this document.');
+    }
+    const remoteFileUrl = docRecord.fileURL || docRecord.fileUrl || '';
     // 1. Try IndexedDB for exact original file binary (e.g. Assignment.docx, Aadhar.pdf)
     try {
-      const stored = await getFileFromIDB(doc.id);
+      const stored = await getFileFromIDB(docRecord.id);
       if (stored && stored.file) {
         const url = URL.createObjectURL(stored.file);
         const a = document.createElement('a');
         a.href = url;
-        a.download = stored.name || doc.fileName || `${doc.title}.${doc.type || 'docx'}`;
+        a.download = stored.name || docRecord.fileName || `${docRecord.title}.${docRecord.type || 'docx'}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -2259,11 +3285,11 @@ export const nyaySetuDataService = {
       }
     } catch (_) {}
 
-    // 2. Try fileUrl if valid remote or blob
-    if (doc.fileUrl && typeof window !== 'undefined' && (doc.fileUrl.startsWith('http') || doc.fileUrl.startsWith('blob:'))) {
+    // 2. Try fileUrl / fileURL if valid remote or blob
+    if (remoteFileUrl && typeof window !== 'undefined' && (remoteFileUrl.startsWith('http') || remoteFileUrl.startsWith('blob:'))) {
       const a = document.createElement('a');
-      a.href = doc.fileUrl;
-      a.download = doc.fileName || doc.title;
+      a.href = remoteFileUrl;
+      a.download = docRecord.fileName || docRecord.title;
       a.target = '_blank';
       a.rel = 'noopener,noreferrer';
       document.body.appendChild(a);
@@ -2277,15 +3303,15 @@ export const nyaySetuDataService = {
       const fileContent = `======================================================================
 NYAYSETU ENCRYPTED LEGAL VAULT - OFFICIAL EXTRACT
 ======================================================================
-Document Title   : ${doc.title}
-Category         : ${doc.category}
-Case Number      : ${doc.caseNumber || 'N/A'}
-Court / Forum    : ${doc.court || 'Court of Record'}
-File Size        : ${doc.size || 'N/A'}
-Date Encrypted   : ${doc.date || 'Recent'}
+Document Title   : ${docRecord.title || docRecord.documentTitle}
+Category         : ${docRecord.category}
+Case Number      : ${docRecord.caseNumber || 'N/A'}
+Court / Forum    : ${docRecord.court || 'Court of Record'}
+File Size        : ${docRecord.size || 'N/A'}
+Date Encrypted   : ${docRecord.date || 'Recent'}
 Security Standard: Hardware AES-256 GCM Authenticated Encryption
-SHA-256 Hash     : ${doc.checksum || 'Verified'}
-Status           : ${doc.status || 'Verified'}
+SHA-256 Hash     : ${docRecord.checksum || 'Verified'}
+Status           : ${docRecord.status || 'Verified'}
 ======================================================================
 [SECURE LEGAL DOCUMENT RECORD]
 ======================================================================`;
@@ -2293,7 +3319,7 @@ Status           : ${doc.status || 'Verified'}
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${(doc.fileName || doc.title).replace(/[^a-zA-Z0-9._-]/g, '_')}_Vault_Copy.txt`;
+      link.download = `${(docRecord.fileName || docRecord.title || docRecord.documentTitle).replace(/[^a-zA-Z0-9._-]/g, '_')}_Vault_Copy.txt`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -2306,10 +3332,107 @@ Status           : ${doc.status || 'Verified'}
   },
 
   // --- STATUTORY LEGAL NOTICES WORKFLOW ---
+  getNoticeSharingStatus: (notice) => {
+    if (!notice) return 'Not Shared';
+    if (notice.sharingStatus === 'Delivered' || notice.deliveredAt) return 'Delivered';
+    if (
+      notice.sharingStatus === 'Shared' ||
+      notice.noticeStatus === 'sent_to_client' ||
+      (notice.isSharedWithClient === true && notice.noticeStatus !== 'draft' && notice.noticeStatus !== 'reviewed')
+    ) {
+      return 'Shared';
+    }
+    return 'Not Shared';
+  },
+
+  isNoticeSharedWithClient: (notice) => {
+    if (!notice) return false;
+    if (notice.sharingStatus === 'Not Shared' || notice.isSharedWithClient === false) return false;
+    if (notice.noticeStatus === 'draft' || notice.noticeStatus === 'reviewed') return false;
+    return (
+      notice.sharingStatus === 'Shared' ||
+      notice.sharingStatus === 'Delivered' ||
+      notice.noticeStatus === 'sent_to_client'
+    );
+  },
+
+  fetchClientsFromFirebase: async () => {
+    if (!db) return [];
+    try {
+      const usersSnap = await getDocs(collection(db, 'users'));
+      const remoteClients = [];
+      if (!usersSnap.empty) {
+        usersSnap.forEach((docSnap) => {
+          const u = docSnap.data();
+          const r = String(u.role || '').toLowerCase().trim();
+          const isClient =
+            r === 'client' ||
+            (Array.isArray(u.enabledRoles) &&
+              u.enabledRoles.some((er) => String(er || '').toLowerCase().trim() === 'client'));
+          if (isClient) {
+            remoteClients.push({
+              id: docSnap.id,
+              uid: u.uid || docSnap.id,
+              name: u.name || u.fullName || u.displayName || u.email || 'Registered Client',
+              email: String(u.email || '').toLowerCase().trim(),
+              mobile: u.mobile || u.phoneNumber || '',
+              address: u.address || u.district || '',
+              district: u.district || '',
+              assignedAdvocate: u.linkedAdvocate || '',
+              assignedAdvocateEmail: String(u.linkedAdvocateEmail || '').toLowerCase().trim(),
+              advocateUid: u.linkedAdvocateUid || '',
+            });
+          }
+        });
+      }
+      if (remoteClients.length > 0) {
+        try {
+          localStorage.setItem('nyaysetu_firebase_clients', JSON.stringify(remoteClients));
+          notifyDataChange('clients', remoteClients);
+        } catch (_) {}
+      }
+      return remoteClients;
+    } catch (e) {
+      console.warn('fetchClientsFromFirebase note:', e.message);
+      return [];
+    }
+  },
+
   getAdvocateLinkedClients: (advocateEmail, advocateUid = null) => {
     const clientsMap = new Map();
     const advEmailTerm = (advocateEmail || '').toLowerCase().trim();
     const advUidTerm = advocateUid ? String(advocateUid).trim() : '';
+
+    const upsertClientEntry = (entry) => {
+      if (!entry || !entry.name) return;
+      const eUid = String(entry.uid || entry.id || '').trim();
+      const eEmail = String(entry.email || '').toLowerCase().trim();
+      const key = eUid || eEmail || entry.name.toLowerCase().trim();
+      if (!clientsMap.has(key)) {
+        clientsMap.set(key, {
+          id: eUid || key,
+          uid: eUid || key,
+          name: entry.name,
+          email: eEmail,
+          mobile: entry.mobile || '',
+          address: entry.address || entry.district || '',
+          district: entry.district || '',
+          cases: Array.isArray(entry.cases) ? [...entry.cases] : [],
+        });
+      } else {
+        const existing = clientsMap.get(key);
+        if (!existing.email && eEmail) existing.email = eEmail;
+        if (!existing.mobile && entry.mobile) existing.mobile = entry.mobile;
+        if (!existing.address && (entry.address || entry.district)) existing.address = entry.address || entry.district;
+        if (Array.isArray(entry.cases) && entry.cases.length > 0) {
+          entry.cases.forEach((cs) => {
+            if (!existing.cases.some((c) => c.caseNumber === cs.caseNumber || c.id === cs.id)) {
+              existing.cases.push(cs);
+            }
+          });
+        }
+      }
+    };
 
     // 1. Extract clients from advocate's assigned cases
     const cases = nyaySetuDataService.getCasesForAdvocate(advocateEmail, advocateUid);
@@ -2318,29 +3441,53 @@ Status           : ${doc.status || 'Verified'}
       const clientEmail = (c.clientEmail || '').toLowerCase().trim();
       const clientUid = c.clientId || c.clientUid || (clientEmail ? `cli_${clientEmail.replace(/[^a-z0-9]/g, '_')}` : null);
       if (clientName) {
-        const key = clientUid || clientEmail || clientName.toLowerCase();
-        if (!clientsMap.has(key)) {
-          clientsMap.set(key, {
-            id: clientUid || key,
-            uid: clientUid || key,
-            name: clientName,
-            email: clientEmail || '',
-            mobile: c.clientPhone || c.clientMobile || c.phone || '',
-            address: c.clientAddress || c.address || c.district || '',
-            district: c.district || '',
-            cases: [],
-          });
-        }
-        clientsMap.get(key).cases.push({
-          id: c.id || c.internalCaseId,
-          caseNumber: c.caseNumber || 'General',
-          title: c.title || c.caseTitle || c.caseNumber,
+        upsertClientEntry({
+          id: clientUid || clientEmail || clientName.toLowerCase(),
+          uid: clientUid || clientEmail || clientName.toLowerCase(),
+          name: clientName,
+          email: clientEmail,
+          mobile: c.clientPhone || c.clientMobile || c.phone || '',
+          address: c.clientAddress || c.address || c.district || '',
+          district: c.district || '',
+          cases: [{
+            id: c.id || c.internalCaseId,
+            caseNumber: c.caseNumber || 'General',
+            title: c.title || c.caseTitle || c.caseNumber,
+          }],
         });
       }
     });
 
-    // 2. Check admin clients registered in system
+    // 2. Extract clients from advocate's consultations
+    const consultations = nyaySetuDataService.getConsultations('advocate', advocateEmail, advocateUid, null, advocateUid) || [];
+    consultations.forEach((cons) => {
+      if (cons.clientName) {
+        const cUid = cons.citizenUid || cons.clientId || '';
+        const cEmail = (cons.clientEmail || '').toLowerCase().trim();
+        upsertClientEntry({
+          id: cUid || cEmail || cons.clientName.toLowerCase(),
+          uid: cUid || cEmail || cons.clientName.toLowerCase(),
+          name: cons.clientName,
+          email: cEmail,
+          mobile: cons.clientMobile || '',
+          address: '',
+          cases: cons.caseNumber ? [{ id: cons.caseId || cons.caseNumber, caseNumber: cons.caseNumber, title: cons.purpose || cons.caseNumber }] : [],
+        });
+      }
+    });
+
+    // 3. Check registered & admin clients
+    let registeredUsers = [];
+    let firebaseClients = [];
     let adminClients = [];
+    try {
+      const rawUsers = localStorage.getItem('nyaysetu_registered_users');
+      registeredUsers = rawUsers ? JSON.parse(rawUsers) : [];
+    } catch (_) {}
+    try {
+      const rawFb = localStorage.getItem('nyaysetu_firebase_clients');
+      firebaseClients = rawFb ? JSON.parse(rawFb) : [];
+    } catch (_) {}
     try {
       const local = localStorage.getItem('nyaysetu_admin_clients');
       adminClients = local ? JSON.parse(local) : SEED_CLIENTS;
@@ -2355,36 +3502,57 @@ Status           : ${doc.status || 'Verified'}
           (advEmailTerm && advEmailTerm.includes('rajeshwar') && cl.assignedAdvocate.includes('Rajeshwar')) ||
           (advUidTerm && cl.advocateUid === advUidTerm)
         )) || (!advEmailTerm && !advUidTerm);
-
       if (isAssigned) {
-        const key = cl.id || (cl.email || '').toLowerCase().trim() || cl.name.toLowerCase();
-        if (!clientsMap.has(key)) {
-          clientsMap.set(key, {
-            id: cl.id,
-            uid: cl.id,
-            name: cl.name,
-            email: cl.email || '',
-            mobile: cl.mobile || '',
-            address: cl.district || cl.address || '',
-            district: cl.district || '',
-            cases: [],
-          });
-        } else {
-          const existing = clientsMap.get(key);
-          if (!existing.mobile && cl.mobile) existing.mobile = cl.mobile;
-          if (!existing.address && cl.district) existing.address = cl.district;
-        }
+        upsertClientEntry(cl);
       }
+    });
+
+    [...firebaseClients, ...registeredUsers].forEach((u) => {
+      if (!u) return;
+      const roleStr = String(u.role || '').toLowerCase().trim();
+      const hasClientRole =
+        roleStr === 'client' ||
+        (Array.isArray(u.enabledRoles) && u.enabledRoles.some((er) => String(er || '').toLowerCase().trim() === 'client'));
+      if (!hasClientRole) return;
+      // Exclude clients explicitly bound exclusively to a different advocate
+      const linkedEmail = String(u.linkedAdvocateEmail || u.assignedAdvocateEmail || '').toLowerCase().trim();
+      const linkedUid = String(u.linkedAdvocateUid || u.advocateUid || '').trim();
+      const boundElsewhere =
+        (linkedUid && advUidTerm && linkedUid !== advUidTerm) ||
+        (linkedEmail && advEmailTerm && linkedEmail !== advEmailTerm);
+      if (boundElsewhere) return;
+
+      upsertClientEntry({
+        id: u.uid || u.id,
+        uid: u.uid || u.id,
+        name: u.name || u.fullName || u.email,
+        email: u.email || '',
+        mobile: u.mobile || u.phoneNumber || '',
+        address: u.address || u.district || '',
+        district: u.district || '',
+      });
     });
 
     return Array.from(clientsMap.values());
   },
 
-  getNotices: (role = 'all', uid = null, email = null) => {
+  readStoredNoticesRaw: () => {
     try {
       const data = localStorage.getItem(NOTICES_KEY);
-      const list = data ? JSON.parse(data) : INITIAL_NOTICES;
-      if (!data) localStorage.setItem(NOTICES_KEY, JSON.stringify(INITIAL_NOTICES));
+      if (!data) {
+        localStorage.setItem(NOTICES_KEY, JSON.stringify(INITIAL_NOTICES));
+        return INITIAL_NOTICES;
+      }
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return INITIAL_NOTICES;
+    }
+  },
+
+  getNotices: (role = 'all', uid = null, email = null) => {
+    try {
+      const list = nyaySetuDataService.readStoredNoticesRaw();
 
       if (role === 'all') return list;
 
@@ -2392,45 +3560,220 @@ Status           : ${doc.status || 'Verified'}
       const emailTerm = (email || '').toLowerCase().trim();
 
       if (role === 'advocate') {
-        if (!uidTerm && !emailTerm) return list;
+        if (!uidTerm && !emailTerm) return [];
         return list.filter((n) => {
-          const matchUid = uidTerm && (n.advocateUid === uidTerm || n.advocateId === uidTerm);
-          const matchEmail = emailTerm && n.advocateEmail && n.advocateEmail.toLowerCase().trim() === emailTerm;
-          return matchUid || matchEmail;
+          const nAdvUid = String(n.advocateUid || n.advocateId || '').trim();
+          const nAdvEmail = String(n.advocateEmail || '').toLowerCase().trim();
+          if (uidTerm && nAdvUid && nAdvUid === uidTerm) return true;
+          if (emailTerm && nAdvEmail && nAdvEmail === emailTerm && (!uidTerm || !nAdvUid || nAdvUid === uidTerm)) return true;
+          return false;
         });
       }
 
       if (role === 'client') {
-        // Strict legal privacy: Clients ONLY see notices with noticeStatus === 'sent_to_client'
+        if (!uidTerm && !emailTerm) return [];
+        // Strict legal privacy: Clients ONLY see notices explicitly shared with their exact UID
         return list.filter((n) => {
-          if (n.noticeStatus !== 'sent_to_client') return false;
-          const matchUid = uidTerm && (n.clientUid === uidTerm || n.clientId === uidTerm);
-          const matchEmail = emailTerm && n.clientEmail && n.clientEmail.toLowerCase().trim() === emailTerm;
-          return matchUid || matchEmail;
+          if (!nyaySetuDataService.isNoticeSharedWithClient(n)) return false;
+          const nClientUid = String(n.clientUid || n.clientId || '').trim();
+          const nClientEmail = String(n.clientEmail || '').toLowerCase().trim();
+          if (uidTerm && nClientUid) {
+            return nClientUid === uidTerm;
+          }
+          if (emailTerm && nClientEmail && !nClientUid) {
+            return nClientEmail === emailTerm;
+          }
+          return false;
         });
       }
 
-      return list;
+      return [];
     } catch (e) {
-      return INITIAL_NOTICES;
+      return [];
     }
   },
 
+  subscribeToNotices: ({ role = 'advocate', userId = '', userEmail = '' } = {}, onUpdate, onError = null) => {
+    const normRole = String(role || '').toLowerCase().trim();
+    const uidTerm = String(userId || auth?.currentUser?.uid || '').trim();
+    const emailTerm = String(userEmail || auth?.currentUser?.email || '').toLowerCase().trim();
+
+    const emitLocalFiltered = () => {
+      if (typeof onUpdate === 'function') {
+        onUpdate(nyaySetuDataService.getNotices(normRole || 'all', uidTerm, emailTerm));
+      }
+    };
+
+    try {
+      if (!db || (!uidTerm && !emailTerm && normRole !== 'admin')) {
+        emitLocalFiltered();
+        return () => {};
+      }
+
+      const noticesCol = collection(db, 'notices');
+      const queries = [];
+
+      if (normRole === 'admin') {
+        queries.push(noticesCol);
+      } else if (normRole === 'advocate') {
+        if (uidTerm) queries.push(query(noticesCol, where('advocateUid', '==', uidTerm)));
+        if (emailTerm) queries.push(query(noticesCol, where('advocateEmail', '==', emailTerm)));
+      } else if (normRole === 'client') {
+        // Must match firestore.rules client read condition: noticeStatus == 'sent_to_client'
+        if (uidTerm) {
+          queries.push(query(noticesCol, where('clientUid', '==', uidTerm), where('noticeStatus', '==', 'sent_to_client')));
+        }
+        if (emailTerm) {
+          queries.push(query(noticesCol, where('clientEmail', '==', emailTerm), where('noticeStatus', '==', 'sent_to_client')));
+        }
+      }
+
+      if (queries.length === 0) {
+        emitLocalFiltered();
+        return () => {};
+      }
+
+      const queryBuckets = new Map();
+      const unsubscribes = [];
+
+      const flushMerged = () => {
+        const remoteMap = new Map();
+        queryBuckets.forEach((docsArr) => {
+          docsArr.forEach((item) => {
+            if (item && item.id) remoteMap.set(item.id, item);
+          });
+        });
+
+        const localList = nyaySetuDataService.readStoredNoticesRaw();
+        const mergedMap = new Map();
+        localList.forEach((item) => mergedMap.set(item.id, item));
+        remoteMap.forEach((item) => {
+          mergedMap.set(item.id, { ...(mergedMap.get(item.id) || {}), ...item });
+        });
+        const mergedAll = Array.from(mergedMap.values());
+        try {
+          localStorage.setItem(NOTICES_KEY, JSON.stringify(mergedAll));
+        } catch (_) {}
+
+        if (typeof onUpdate === 'function') {
+          onUpdate(nyaySetuDataService.getNotices(normRole || 'all', uidTerm, emailTerm));
+        }
+      };
+
+      emitLocalFiltered();
+
+      queries.forEach((qRef, idx) => {
+        const unsub = onSnapshot(
+          qRef,
+          (snapshot) => {
+            const arr = snapshot.docs.map((docSnap) => ({
+              id: docSnap.id,
+              noticeId: docSnap.id,
+              ...docSnap.data(),
+            }));
+            queryBuckets.set(idx, arr);
+            flushMerged();
+          },
+          (err) => {
+            console.warn('Firestore notices sync note:', err.message);
+            if (typeof onError === 'function') onError(err);
+          }
+        );
+        unsubscribes.push(unsub);
+      });
+
+      return () => {
+        unsubscribes.forEach((fn) => {
+          try { fn(); } catch (_) {}
+        });
+      };
+    } catch (e) {
+      emitLocalFiltered();
+      return () => {};
+    }
+  },
+
+  uploadNoticePdfToStorage: async (pdfBlob, { advocateUid = '', clientUid = '', noticeId = '', fileName = 'Legal_Notice.pdf', sharingStatus = 'Not Shared' } = {}) => {
+    if (!pdfBlob || !noticeId) return { pdfUrl: '', storagePath: '' };
+    const cleanAdvUid = String(advocateUid || auth?.currentUser?.uid || 'advocate').trim();
+    const cleanFileName = String(fileName || 'Legal_Notice.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storagePath = `legal_notices/${cleanAdvUid}/${noticeId}/${cleanFileName}`;
+
+    // Persist locally in IndexedDB under both notice ID and vault doc ID so View/Download PDF works instantaneously
+    try {
+      await saveFileToIDB(noticeId, pdfBlob, { name: cleanFileName, type: 'application/pdf', sharingStatus });
+      await saveFileToIDB(`doc-${noticeId}`, pdfBlob, { name: cleanFileName, type: 'application/pdf', sharingStatus });
+    } catch (_) {}
+
+    let pdfUrl = '';
+    if (storage && auth?.currentUser?.uid) {
+      try {
+        const storageRef = ref(storage, storagePath);
+        const metadata = {
+          contentType: 'application/pdf',
+          customMetadata: {
+            advocateUid: cleanAdvUid,
+            clientUid: String(clientUid || ''),
+            sharingStatus: String(sharingStatus || 'Not Shared'),
+            noticeId: String(noticeId),
+          },
+        };
+        const uploadTask = (async () => {
+          const snapshot = await uploadBytes(storageRef, pdfBlob, metadata);
+          return await getDownloadURL(snapshot.ref);
+        })();
+        const timeoutTask = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Firebase Storage upload timeout')), 3000)
+        );
+        const remoteUrl = await Promise.race([uploadTask, timeoutTask]);
+        if (remoteUrl) pdfUrl = remoteUrl;
+      } catch (storageErr) {
+        console.warn('Notice PDF Firebase Storage upload fallback:', storageErr.message);
+      }
+    }
+
+    if (!pdfUrl) {
+      pdfUrl = `vault://legal_notices/${cleanAdvUid}/${noticeId}/${cleanFileName}`;
+    }
+
+    return { pdfUrl, storagePath };
+  },
+
   saveNotice: async (noticeData) => {
-    const list = nyaySetuDataService.getNotices('all');
+    const list = nyaySetuDataService.readStoredNoticesRaw();
     const noticeId = noticeData.noticeId || noticeData.id || `notice-${Date.now()}`;
     const refNo = noticeData.refNo || `NYAY/LN/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`;
+    const nowIso = new Date().toISOString();
+
+    const authUid = auth?.currentUser?.uid ? String(auth.currentUser.uid).trim() : '';
+    const resolvedAdvUid = String(noticeData.advocateUid || noticeData.advocateId || authUid || '').trim();
+    const resolvedClientUid = String(noticeData.clientUid || noticeData.clientId || '').trim();
+    const sharingStatus = nyaySetuDataService.getNoticeSharingStatus(noticeData);
+    const isShared = sharingStatus === 'Shared' || sharingStatus === 'Delivered';
+    const noticeStatus = isShared ? 'sent_to_client' : (noticeData.noticeStatus === 'reviewed' ? 'reviewed' : 'draft');
+    const resolvedPdfUrl = noticeData.pdfUrl || noticeData.fileUrl || noticeData.fileURL || '';
 
     const newNotice = {
       ...noticeData,
       id: noticeId,
       noticeId: noticeId,
       refNo: refNo,
+      advocateUid: resolvedAdvUid,
+      advocateId: resolvedAdvUid,
+      clientUid: resolvedClientUid,
+      clientId: resolvedClientUid,
+      caseId: noticeData.caseId || (noticeData.caseNumber ? noticeData.caseNumber : ''),
+      pdfUrl: resolvedPdfUrl,
+      fileUrl: resolvedPdfUrl,
+      fileURL: resolvedPdfUrl,
+      storagePath: noticeData.storagePath || '',
       category: noticeData.category || noticeData.noticeClassification || 'Recovery of Money / Payment Demand',
       noticeClassification: noticeData.noticeClassification || noticeData.category || 'Recovery of Money / Payment Demand',
-      noticeStatus: noticeData.noticeStatus || 'draft',
-      createdAt: noticeData.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      sharingStatus,
+      noticeStatus,
+      isSharedWithClient: isShared,
+      createdAt: noticeData.createdAt || nowIso,
+      updatedAt: nowIso,
       date: noticeData.date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
       isLegalNotice: true,
     };
@@ -2457,115 +3800,290 @@ Status           : ${doc.status || 'Verified'}
       console.warn('Firestore notice save note:', e.message);
     }
 
-    // If marked sent_to_client, also register in documents vault
-    if (newNotice.noticeStatus === 'sent_to_client') {
-      await nyaySetuDataService.shareDocument({
-        id: `doc-${newNotice.id}`,
-        title: newNotice.title || `Statutory Legal Demand Notice (${newNotice.refNo})`,
-        category: 'Legal Notices & Demands',
-        classification: newNotice.category,
-        refNo: newNotice.refNo,
-        size: '1.4 MB',
-        type: 'pdf',
-        caseNumber: newNotice.caseNumber || 'General',
-        clientName: newNotice.clientName,
-        clientEmail: newNotice.clientEmail,
-        clientId: newNotice.clientUid,
-        clientUid: newNotice.clientUid,
-        advocateName: newNotice.advocateName,
-        advocateEmail: newNotice.advocateEmail,
-        advocateBarEnrolment: newNotice.advocateBarEnrolment,
-        advocateId: newNotice.advocateUid,
-        advocateUid: newNotice.advocateUid,
-        opponentName: newNotice.opponentName,
-        opponentAddress: newNotice.opponentAddress,
-        claimAmount: newNotice.claimAmount,
-        statutoryCurePeriod: newNotice.statutoryCurePeriod,
-        factualNarrative: newNotice.factualNarrative,
-        date: newNotice.date,
-        court: 'High Court of Judicature at Bombay',
-        sharedBy: 'advocate',
-        isSharedWithClient: true,
-        isLegalNotice: true,
-        encrypted: true,
-        noticeStatus: 'sent_to_client',
-      });
-    }
+    // Register in Documents Vault: strictly PRIVATE to creating Advocate until explicitly shared!
+    await nyaySetuDataService.shareDocument({
+      id: `doc-${newNotice.id}`,
+      documentId: `doc-${newNotice.id}`,
+      title: newNotice.title || `Statutory Legal Demand Notice (${newNotice.refNo})`,
+      documentTitle: newNotice.title || `Statutory Legal Demand Notice (${newNotice.refNo})`,
+      category: 'Legal Notices & Demands',
+      classification: newNotice.category,
+      refNo: newNotice.refNo,
+      size: newNotice.size || '1.4 MB',
+      type: 'pdf',
+      pdfUrl: resolvedPdfUrl,
+      fileUrl: resolvedPdfUrl,
+      fileURL: resolvedPdfUrl,
+      storagePath: newNotice.storagePath || '',
+      caseId: newNotice.caseId || '',
+      caseNumber: newNotice.caseNumber || 'Pre-Litigation',
+      clientName: newNotice.clientName,
+      clientEmail: newNotice.clientEmail,
+      clientId: resolvedClientUid,
+      clientUid: resolvedClientUid,
+      advocateName: newNotice.advocateName,
+      advocateEmail: newNotice.advocateEmail,
+      advocateBarEnrolment: newNotice.advocateBarEnrolment,
+      advocateId: resolvedAdvUid,
+      advocateUid: resolvedAdvUid,
+      opponentName: newNotice.opponentName,
+      opponentAddress: newNotice.opponentAddress,
+      claimAmount: newNotice.claimAmount,
+      statutoryCurePeriod: newNotice.statutoryCurePeriod,
+      factualNarrative: newNotice.factualNarrative,
+      date: newNotice.date,
+      createdAt: newNotice.createdAt,
+      court: newNotice.court || 'High Court of Judicature at Bombay',
+      sharedBy: 'advocate',
+      uploadedByUserId: resolvedAdvUid,
+      uploadedByRole: 'advocate',
+      ownerId: resolvedAdvUid,
+      isSharedWithClient: isShared,
+      isConfidential: !isShared,
+      isLegalNotice: true,
+      encrypted: true,
+      sharingStatus,
+      noticeStatus,
+      status: sharingStatus,
+      accessPermissions: {
+        advocateId: resolvedAdvUid,
+        clientId: isShared ? resolvedClientUid : '',
+        citizenId: '',
+        uploadedByUserId: resolvedAdvUid,
+        allowedUserIds: [resolvedAdvUid, isShared ? resolvedClientUid : ''].filter(Boolean),
+        clientAccessAllowed: isShared,
+        citizenAccessAllowed: false,
+      },
+    });
 
     notifyDataChange('notices', updated);
     return newNotice;
   },
 
+  shareNoticeWithClient: async (noticeId, advocateUid = null) => {
+    return nyaySetuDataService.sendNoticeToClient(noticeId, advocateUid);
+  },
+
   sendNoticeToClient: async (noticeId, advocateUid = null) => {
-    const list = nyaySetuDataService.getNotices('all');
-    const target = list.find((n) => n.id === noticeId || n.noticeId === noticeId);
-    if (!target) return null;
+    const list = nyaySetuDataService.readStoredNoticesRaw();
+    let target = list.find((n) => n.id === noticeId || n.noticeId === noticeId);
+    if (!target && db) {
+      try {
+        const snap = await getDoc(doc(db, 'notices', noticeId));
+        if (snap.exists()) {
+          target = { id: snap.id, noticeId: snap.id, ...snap.data() };
+        }
+      } catch (_) {}
+    }
+    if (!target) {
+      throw new Error('Legal Notice record not found.');
+    }
 
-    target.noticeStatus = 'sent_to_client';
-    target.sentAt = new Date().toISOString();
-    target.updatedAt = new Date().toISOString();
+    const callerUid = String(advocateUid || auth?.currentUser?.uid || '').trim();
+    const targetAdvUid = String(target.advocateUid || target.advocateId || '').trim();
+    if (callerUid && targetAdvUid && callerUid !== targetAdvUid) {
+      throw new Error('Unauthorized: Only the creating Advocate can share this Legal Notice.');
+    }
 
-    const updated = list.map((n) => (n.id === target.id ? target : n));
+    const resolvedClient = resolveUserRecord({
+      uid: target.clientUid || target.clientId,
+      email: target.clientEmail,
+      name: target.clientName,
+      role: 'client',
+    });
+    const finalClientUid = String(target.clientUid || target.clientId || resolvedClient.uid || '').trim();
+    const finalClientEmail = String(target.clientEmail || resolvedClient.email || '').toLowerCase().trim();
+    if (!finalClientUid) {
+      throw new Error('Selected Client UID could not be verified before sharing.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedNotice = {
+      ...target,
+      clientUid: finalClientUid,
+      clientId: finalClientUid,
+      clientEmail: finalClientEmail,
+      sharingStatus: 'Shared',
+      noticeStatus: 'sent_to_client',
+      isSharedWithClient: true,
+      sharedAt: target.sharedAt || nowIso,
+      sentAt: target.sentAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const updated = [updatedNotice, ...list.filter((n) => n.id !== updatedNotice.id && n.noticeId !== updatedNotice.noticeId)];
     localStorage.setItem(NOTICES_KEY, JSON.stringify(updated));
 
     try {
       if (db) {
-        await setDoc(doc(db, 'notices', target.id), {
+        await setDoc(doc(db, 'notices', updatedNotice.id), {
+          clientUid: finalClientUid,
+          clientEmail: finalClientEmail,
+          sharingStatus: 'Shared',
           noticeStatus: 'sent_to_client',
-          sentAt: target.sentAt,
-          updatedAt: target.updatedAt,
+          isSharedWithClient: true,
+          sharedAt: updatedNotice.sharedAt,
+          sentAt: updatedNotice.sentAt,
+          updatedAt: updatedNotice.updatedAt,
         }, { merge: true });
       }
     } catch (e) {
       console.warn('Firestore sendNoticeToClient note:', e.message);
     }
 
-    // Register in documents vault for Client Documents view
+    // Update existing Vault document record (NO duplicate creation)
     await nyaySetuDataService.shareDocument({
-      id: `doc-${target.id}`,
-      title: target.title || `Statutory Legal Demand Notice (${target.refNo})`,
+      id: `doc-${updatedNotice.id}`,
+      documentId: `doc-${updatedNotice.id}`,
+      title: updatedNotice.title || `Statutory Legal Demand Notice (${updatedNotice.refNo})`,
+      documentTitle: updatedNotice.title || `Statutory Legal Demand Notice (${updatedNotice.refNo})`,
       category: 'Legal Notices & Demands',
-      classification: target.category,
-      refNo: target.refNo,
-      size: '1.4 MB',
+      classification: updatedNotice.category,
+      refNo: updatedNotice.refNo,
+      size: updatedNotice.size || '1.4 MB',
       type: 'pdf',
-      caseNumber: target.caseNumber || 'General',
-      clientName: target.clientName,
-      clientEmail: target.clientEmail,
-      clientId: target.clientUid,
-      clientUid: target.clientUid,
-      advocateName: target.advocateName,
-      advocateEmail: target.advocateEmail,
-      advocateBarEnrolment: target.advocateBarEnrolment,
-      advocateId: target.advocateUid,
-      advocateUid: target.advocateUid,
-      opponentName: target.opponentName,
-      opponentAddress: target.opponentAddress,
-      claimAmount: target.claimAmount,
-      statutoryCurePeriod: target.statutoryCurePeriod,
-      factualNarrative: target.factualNarrative,
-      date: target.date,
-      court: 'High Court of Judicature at Bombay',
+      pdfUrl: updatedNotice.pdfUrl || updatedNotice.fileUrl || '',
+      fileUrl: updatedNotice.pdfUrl || updatedNotice.fileUrl || '',
+      fileURL: updatedNotice.pdfUrl || updatedNotice.fileURL || '',
+      storagePath: updatedNotice.storagePath || '',
+      caseId: updatedNotice.caseId || '',
+      caseNumber: updatedNotice.caseNumber || 'Pre-Litigation',
+      clientName: updatedNotice.clientName,
+      clientEmail: finalClientEmail,
+      clientId: finalClientUid,
+      clientUid: finalClientUid,
+      advocateName: updatedNotice.advocateName,
+      advocateEmail: updatedNotice.advocateEmail,
+      advocateBarEnrolment: updatedNotice.advocateBarEnrolment,
+      advocateId: targetAdvUid || callerUid,
+      advocateUid: targetAdvUid || callerUid,
+      uploadedByUserId: targetAdvUid || callerUid,
+      uploadedByRole: 'advocate',
+      ownerId: targetAdvUid || callerUid,
+      opponentName: updatedNotice.opponentName,
+      opponentAddress: updatedNotice.opponentAddress,
+      claimAmount: updatedNotice.claimAmount,
+      statutoryCurePeriod: updatedNotice.statutoryCurePeriod,
+      factualNarrative: updatedNotice.factualNarrative,
+      date: updatedNotice.date,
+      createdAt: updatedNotice.createdAt,
+      court: updatedNotice.court || 'High Court of Judicature at Bombay',
       sharedBy: 'advocate',
       isSharedWithClient: true,
+      isConfidential: false,
       isLegalNotice: true,
+      suppressNoticeNotification: true,
       encrypted: true,
+      sharingStatus: 'Shared',
+      sharedAt: updatedNotice.sharedAt,
       noticeStatus: 'sent_to_client',
+      status: 'Shared',
+      accessPermissions: {
+        advocateId: targetAdvUid || callerUid,
+        clientId: finalClientUid,
+        citizenId: '',
+        uploadedByUserId: targetAdvUid || callerUid,
+        allowedUserIds: [targetAdvUid || callerUid, finalClientUid].filter(Boolean),
+        clientAccessAllowed: true,
+        citizenAccessAllowed: false,
+      },
     });
 
-    // Notify client
-    nyaySetuDataService.addNotification({
-      title: `📜 Legal Notice Received from Counsel`,
-      message: `${target.advocateName || 'Your Advocate'} has reviewed and officially issued Statutory Legal Demand Notice (${target.refNo}) for your matter.`,
-      category: 'documents',
-      targetRoles: ['client'],
-      clientEmail: target.clientEmail,
-      clientUid: target.clientUid,
-      caseNumber: target.caseNumber,
+    // Notify ONLY the selected Client
+    const resolvedAdv = resolveUserRecord({
+      uid: targetAdvUid || callerUid,
+      email: updatedNotice.advocateEmail,
+      name: updatedNotice.advocateName,
+      role: 'advocate',
     });
+
+    if (finalClientUid || finalClientEmail) {
+      await nyaySetuDataService.addNotification({
+        dedupeKey: `notice_shared_${updatedNotice.id}`,
+        title: `📜 Legal Notice Shared by Counsel`,
+        message: `${updatedNotice.advocateName || 'Your Advocate'} shared Legal Notice "${updatedNotice.title || updatedNotice.refNo}" (${updatedNotice.category || 'Legal Notice'}).`,
+        category: 'documents',
+        notificationType: 'legal_notice',
+        senderUserId: resolvedAdv.uid || targetAdvUid || callerUid || '',
+        senderRole: 'advocate',
+        senderName: updatedNotice.advocateName || resolvedAdv.name || 'Advocate',
+        senderEmail: resolvedAdv.email || updatedNotice.advocateEmail || '',
+        recipientUserId: finalClientUid,
+        recipientEmail: finalClientEmail,
+        recipientRole: 'client',
+        targetRoles: ['client'],
+        clientEmail: finalClientEmail,
+        clientUid: finalClientUid,
+        relatedCaseId: updatedNotice.caseId || updatedNotice.caseNumber || null,
+        caseNumber: updatedNotice.caseNumber,
+        route: '/documents',
+      });
+    }
 
     notifyDataChange('notices', updated);
-    return target;
+    return updatedNotice;
+  },
+
+  markNoticeDelivered: async (noticeId, deliveryMethod = 'Registered Speed Post (RPAD)', advocateUid = null) => {
+    const list = nyaySetuDataService.readStoredNoticesRaw();
+    const target = list.find((n) => n.id === noticeId || n.noticeId === noticeId);
+    if (!target) throw new Error('Notice not found.');
+    if (!nyaySetuDataService.isNoticeSharedWithClient(target)) {
+      throw new Error('Share the notice with the Client before marking actual external delivery.');
+    }
+
+    const callerUid = String(advocateUid || auth?.currentUser?.uid || '').trim();
+    const targetAdvUid = String(target.advocateUid || target.advocateId || '').trim();
+    if (callerUid && targetAdvUid && callerUid !== targetAdvUid) {
+      throw new Error('Unauthorized: Only the creating Advocate can confirm notice delivery.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedNotice = {
+      ...target,
+      sharingStatus: 'Delivered',
+      deliveryMethod: deliveryMethod || 'Registered Speed Post (RPAD)',
+      deliveredAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const updated = [updatedNotice, ...list.filter((n) => n.id !== updatedNotice.id && n.noticeId !== updatedNotice.noticeId)];
+    localStorage.setItem(NOTICES_KEY, JSON.stringify(updated));
+
+    try {
+      if (db) {
+        await setDoc(doc(db, 'notices', updatedNotice.id), {
+          sharingStatus: 'Delivered',
+          deliveryMethod: updatedNotice.deliveryMethod,
+          deliveredAt: nowIso,
+          updatedAt: nowIso,
+        }, { merge: true });
+        await setDoc(doc(db, 'documents', `doc-${updatedNotice.id}`), {
+          sharingStatus: 'Delivered',
+          status: 'Delivered',
+          deliveryMethod: updatedNotice.deliveryMethod,
+          deliveredAt: nowIso,
+          updatedAt: nowIso,
+        }, { merge: true });
+      }
+    } catch (e) {
+      console.warn('Firestore markNoticeDelivered note:', e.message);
+    }
+
+    // Update local vault copy as well
+    try {
+      const docs = nyaySetuDataService.readStoredDocumentsRaw();
+      const updatedDocs = docs.map((d) =>
+        (d.id === `doc-${updatedNotice.id}` || d.id === updatedNotice.id)
+          ? { ...d, sharingStatus: 'Delivered', status: 'Delivered', deliveryMethod: updatedNotice.deliveryMethod, deliveredAt: nowIso, updatedAt: nowIso }
+          : d
+      );
+      localStorage.setItem(DOCUMENTS_KEY, JSON.stringify(updatedDocs));
+      notifyDataChange('documents', updatedDocs);
+    } catch (_) {}
+
+    notifyDataChange('notices', updated);
+    return updatedNotice;
   },
 
   deleteNotice: async (noticeId, advocateUid = null) => {
@@ -2617,13 +4135,61 @@ Status           : ${doc.status || 'Verified'}
     const updated = list.map((p) => (p.id === txId ? target : p));
     localStorage.setItem(PAYMENTS_KEY, JSON.stringify(updated));
 
-    nyaySetuDataService.addNotification({
-      title: `Payment Receipt: ${target.amount}`,
-      message: `Payment successful for "${target.title}". Receipt No: ${target.receiptNo}.`,
-      category: 'consultations',
-      targetRoles: ['client', 'advocate'],
-      clientEmail: target.clientEmail,
+    const resolvedClient = resolveUserRecord({
+      uid: target.clientUid || target.clientId,
+      email: target.clientEmail,
+      name: target.clientName,
+      role: 'client',
     });
+    if (resolvedClient.uid || resolvedClient.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `payment_cli_${target.id}_${target.receiptNo}`,
+        title: `Payment Receipt: ${target.amount}`,
+        message: `Payment successful for "${target.title}". Receipt No: ${target.receiptNo}.`,
+        category: 'consultations',
+        notificationType: 'payment',
+        senderUserId: resolvedClient.uid || '',
+        senderRole: 'client',
+        recipientUserId: resolvedClient.uid || '',
+        recipientEmail: resolvedClient.email || target.clientEmail || '',
+        recipientRole: 'client',
+        targetRoles: ['client'],
+        clientEmail: resolvedClient.email || target.clientEmail || '',
+        clientUid: resolvedClient.uid || '',
+        relatedCaseId: target.caseId || target.caseNumber || null,
+        route: '/payments',
+      });
+    }
+
+    const resolvedAdv = resolveUserRecord({
+      uid: target.advocateUid || target.advocateId,
+      email: target.advocateEmail,
+      name: target.advocateName || target.advocate,
+      role: 'advocate',
+    });
+    if (resolvedAdv.uid || resolvedAdv.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `payment_adv_${target.id}_${target.receiptNo}`,
+        title: `Retainer Payment Received: ${target.amount}`,
+        message: `${target.clientName || 'Client'} completed payment for "${target.title}". Receipt No: ${target.receiptNo}.`,
+        category: 'consultations',
+        notificationType: 'payment',
+        senderUserId: resolvedClient.uid || '',
+        senderRole: 'client',
+        senderName: target.clientName || resolvedClient.name || 'Client',
+        senderEmail: resolvedClient.email || target.clientEmail || '',
+        recipientUserId: resolvedAdv.uid || '',
+        recipientEmail: resolvedAdv.email || '',
+        recipientRole: 'advocate',
+        targetRoles: ['advocate'],
+        clientEmail: resolvedClient.email || target.clientEmail || '',
+        clientUid: resolvedClient.uid || '',
+        advocateEmail: resolvedAdv.email || '',
+        advocateUid: resolvedAdv.uid || '',
+        relatedCaseId: target.caseId || target.caseNumber || null,
+        route: '/payments',
+      });
+    }
 
     notifyDataChange('payments', updated);
     return target;
@@ -2631,16 +4197,19 @@ Status           : ${doc.status || 'Verified'}
 
   // --- MESSAGES ---
   subscribeToMessages: (filterOptions = {}, onUpdate) => {
+    const scopeOpts = {
+      userEmail: filterOptions.clientEmail || filterOptions.userEmail || '',
+      userUid: filterOptions.clientUid || filterOptions.userUid || '',
+      conversationId: filterOptions.conversationId || null,
+      role: filterOptions.role || null,
+      caseNumber: filterOptions.caseNumber || null,
+      peerEmail: filterOptions.peerEmail || filterOptions.advocateEmail || '',
+      peerUid: filterOptions.peerUid || filterOptions.advocateUid || '',
+    };
+
     try {
       if (!db) {
-        const cached = nyaySetuDataService.getMessages(
-          filterOptions.clientEmail || filterOptions.userEmail,
-          filterOptions.clientUid || filterOptions.userUid,
-          filterOptions.conversationId,
-          filterOptions.role,
-          filterOptions.caseNumber,
-          filterOptions.peerEmail || filterOptions.advocateEmail
-        );
+        const cached = filterMessagesForScope(readStoredMessagesRaw(), scopeOpts);
         if (typeof onUpdate === 'function') onUpdate(cached);
         return () => {};
       }
@@ -2649,7 +4218,7 @@ Status           : ${doc.status || 'Verified'}
       const unsubscribe = onSnapshot(
         messagesCol,
         (snapshot) => {
-          let firestoreList = [];
+          const firestoreList = [];
           snapshot.forEach((docSnap) => {
             const docData = docSnap.data();
             const att = docData.attachment || (docData.fileUrl || docData.fileName ? {
@@ -2665,95 +4234,21 @@ Status           : ${doc.status || 'Verified'}
               sizeFormatted: docData.fileSize ? (docData.fileSize / 1024 > 1024 ? `${(docData.fileSize / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(docData.fileSize / 1024)} KB`) : 'File',
               fileId: docData.fileId || '',
             } : null);
-            firestoreList.push({ id: docSnap.id, ...docData, attachment: att });
+            const msgObj = { id: docSnap.id, ...docData, attachment: att };
+            if (!isLegacySeedMessage(msgObj)) {
+              firestoreList.push(msgObj);
+            }
           });
 
-          // Merge Firestore with local cache so no local unsynced or initial messages are lost
-          let localList = [];
-          try {
-            const raw = localStorage.getItem(MESSAGES_KEY);
-            localList = raw ? JSON.parse(raw) : INITIAL_MESSAGES;
-          } catch (e) {
-            localList = INITIAL_MESSAGES;
-          }
-
-          const merged = deduplicateMessages([...localList, ...firestoreList]);
+          const localList = readStoredMessagesRaw();
+          // Firestore entries first so authoritative read/status flags win over stale local copies
+          const merged = deduplicateMessages([...firestoreList, ...localList]);
 
           try {
             localStorage.setItem(MESSAGES_KEY, JSON.stringify(merged));
-          } catch (e) {}
+          } catch (_) {}
 
-          const conversationId = filterOptions.conversationId;
-          const userEmail = (filterOptions.userEmail || '').toLowerCase().trim();
-          const userUid = filterOptions.userUid;
-          const caseNumber = (filterOptions.caseNumber || '').trim();
-          const clientEmail = (filterOptions.clientEmail || (filterOptions.role === 'client' ? userEmail : '')).toLowerCase().trim();
-          const advocateEmail = (filterOptions.advocateEmail || (filterOptions.role === 'advocate' ? userEmail : '')).toLowerCase().trim();
-          const peerEmail = (filterOptions.peerEmail || '').toLowerCase().trim();
-
-          const uTerm = (clientEmail || userEmail || '').toLowerCase().trim();
-          const pTerm = (advocateEmail || peerEmail || '').toLowerCase().trim();
-
-          let filtered = merged;
-
-          if (conversationId || (uTerm && pTerm) || (caseNumber && caseNumber !== 'General')) {
-            filtered = filtered.filter((m) => {
-              if (conversationId && m.conversationId === conversationId) return true;
-
-              const mS = (m.senderEmail || '').toLowerCase().trim();
-              const mR = (m.receiverEmail || '').toLowerCase().trim();
-              const mC = (m.clientEmail || (m.senderRole === 'client' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
-              const mA = (m.advocateEmail || (m.senderRole === 'advocate' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
-              const mCase = (m.caseNumber || '').trim();
-
-              // Exact case matching with client or advocate party involvement
-              if (caseNumber && caseNumber !== 'General' && mCase === caseNumber) {
-                if (!uTerm && !pTerm) return true;
-                if (uTerm && (mC === uTerm || mS === uTerm || mR === uTerm || mA === uTerm)) return true;
-                if (pTerm && (mA === pTerm || mS === pTerm || mR === pTerm || mC === pTerm)) return true;
-              }
-
-              // Bidirectional peer match
-              if (uTerm && pTerm) {
-                const matchPair = (
-                  (mS === uTerm && mR === pTerm) ||
-                  (mS === pTerm && mR === uTerm) ||
-                  (mC === uTerm && mA === pTerm) ||
-                  (mA === uTerm && mC === pTerm) ||
-                  (mC === uTerm && mS === uTerm) ||
-                  (mA === pTerm && mS === pTerm)
-                );
-                if (matchPair) {
-                  if (caseNumber && caseNumber !== 'General' && mCase && mCase !== 'General' && mCase !== caseNumber) {
-                    return false;
-                  }
-                  return true;
-                }
-              }
-
-              // Fallback client email matching
-              if (uTerm && (mC === uTerm || mS === uTerm || mR === uTerm)) {
-                if (caseNumber && caseNumber !== 'General' && (mCase === caseNumber || !mCase || mCase === 'General')) {
-                  return true;
-                }
-              }
-
-              return false;
-            });
-          } else if (uTerm || userUid) {
-            filtered = filtered.filter((m) => {
-              const mS = (m.senderEmail || '').toLowerCase().trim();
-              const mR = (m.receiverEmail || '').toLowerCase().trim();
-              const mC = (m.clientEmail || '').toLowerCase().trim();
-              const mA = (m.advocateEmail || '').toLowerCase().trim();
-              return (
-                mS === uTerm || mR === uTerm || mC === uTerm || mA === uTerm ||
-                (userUid && (m.senderUid === userUid || m.receiverUid === userUid || m.clientUid === userUid || m.advocateUid === userUid))
-              );
-            });
-          }
-
-          filtered = deduplicateMessages(filtered);
+          const filtered = filterMessagesForScope(merged, scopeOpts);
 
           if (typeof onUpdate === 'function') {
             onUpdate(filtered);
@@ -2761,14 +4256,7 @@ Status           : ${doc.status || 'Verified'}
         },
         (error) => {
           console.warn('Real-time messages listener error, falling back to local cache:', error);
-          const cached = nyaySetuDataService.getMessages(
-            filterOptions.clientEmail || filterOptions.userEmail,
-            filterOptions.clientUid || filterOptions.userUid,
-            filterOptions.conversationId,
-            filterOptions.role,
-            filterOptions.caseNumber,
-            filterOptions.peerEmail || filterOptions.advocateEmail
-          );
+          const cached = filterMessagesForScope(readStoredMessagesRaw(), scopeOpts);
           if (typeof onUpdate === 'function') onUpdate(cached);
         }
       );
@@ -2776,140 +4264,26 @@ Status           : ${doc.status || 'Verified'}
       return unsubscribe;
     } catch (err) {
       console.warn('Failed to subscribe to messages:', err);
-      const cached = nyaySetuDataService.getMessages(
-        filterOptions.clientEmail || filterOptions.userEmail,
-        filterOptions.clientUid || filterOptions.userUid,
-        filterOptions.conversationId,
-        filterOptions.role,
-        filterOptions.caseNumber,
-        filterOptions.peerEmail || filterOptions.advocateEmail
-      );
+      const cached = filterMessagesForScope(readStoredMessagesRaw(), scopeOpts);
       if (typeof onUpdate === 'function') onUpdate(cached);
       return () => {};
     }
   },
 
-  getMessages: (userEmailOrName = null, userUid = null, conversationId = null, role = null, caseNumber = null, peerEmail = null) => {
+  getMessages: (userEmailOrName = null, userUid = null, conversationId = null, role = null, caseNumber = null, peerEmail = null, peerUid = null) => {
     try {
-      const data = localStorage.getItem(MESSAGES_KEY);
-      const rawList = data ? JSON.parse(data) : INITIAL_MESSAGES;
-      const list = deduplicateMessages(rawList);
-      if (!data || list.length !== rawList.length) {
-        try {
-          localStorage.setItem(MESSAGES_KEY, JSON.stringify(list));
-        } catch (_) {}
-      }
-
-      const uTerm = (userEmailOrName || '').toLowerCase().trim();
-      const pTerm = (peerEmail || '').toLowerCase().trim();
-      const uidTerm = userUid ? String(userUid).trim() : '';
-      const cNumTerm = (caseNumber || '').trim();
-
-      // Direct conversation filter with peer bidirectional support
-      if (conversationId || (uTerm && pTerm) || (cNumTerm && cNumTerm !== 'General' && (uTerm || pTerm))) {
-        const filtered = list
-          .filter((m) => {
-            // 1. Exact conversation ID match
-            if (conversationId && m.conversationId === conversationId) return true;
-
-            const mS = (m.senderEmail || '').toLowerCase().trim();
-            const mR = (m.receiverEmail || '').toLowerCase().trim();
-            const mC = (m.clientEmail || (m.senderRole === 'client' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
-            const mA = (m.advocateEmail || (m.senderRole === 'advocate' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
-            const mCase = (m.caseNumber || '').trim();
-
-            // 2. Case Number Match with party involvement (Strongest Case Context)
-            if (cNumTerm && cNumTerm !== 'General' && mCase === cNumTerm) {
-              const partyMatches = (
-                (uTerm && (mC === uTerm || mS === uTerm || mR === uTerm || mA === uTerm)) ||
-                (pTerm && (mA === pTerm || mS === pTerm || mR === pTerm || mC === pTerm)) ||
-                (!uTerm && !pTerm)
-              );
-              if (partyMatches) return true;
-            }
-
-            // 3. Bidirectional Peer Match between User and Peer
-            if (uTerm && pTerm) {
-              const matchPair = (
-                (mS === uTerm && mR === pTerm) ||
-                (mS === pTerm && mR === uTerm) ||
-                (mC === uTerm && mA === pTerm) ||
-                (mA === uTerm && mC === pTerm) ||
-                (mC === uTerm && mS === uTerm) ||
-                (mA === pTerm && mS === pTerm)
-              );
-
-              if (matchPair) {
-                if (cNumTerm && cNumTerm !== 'General' && mCase && mCase !== 'General' && mCase !== cNumTerm) {
-                  return false;
-                }
-                return true;
-              }
-            }
-
-            // 4. Fallback: If client email is given and message belongs to this client and case
-            if (uTerm && (mC === uTerm || mS === uTerm || mR === uTerm)) {
-              if (cNumTerm && cNumTerm !== 'General' && (mCase === cNumTerm || !mCase || mCase === 'General')) {
-                return true;
-              }
-            }
-
-            return false;
-          });
-        return deduplicateMessages(filtered);
-      }
-
-      if (!userEmailOrName && !userUid) {
-        return deduplicateMessages(list);
-      }
-
-      const emailTerm = (userEmailOrName || '').toLowerCase().trim();
-
-      return list
-        .filter((m) => {
-          const mSenderEmail = (m.senderEmail || '').toLowerCase().trim();
-          const mReceiverEmail = (m.receiverEmail || '').toLowerCase().trim();
-          const mClientEmail = (m.clientEmail || (m.senderRole === 'client' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
-          const mAdvocateEmail = (m.advocateEmail || (m.senderRole === 'advocate' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
-          const mSenderUid = m.senderUid || '';
-          const mReceiverUid = m.receiverUid || '';
-          const mClientUid = m.clientUid || '';
-          const mAdvocateUid = m.advocateUid || '';
-
-          if (role === 'advocate') {
-            const matchAdvEmail = emailTerm && (mAdvocateEmail === emailTerm || mReceiverEmail === emailTerm || mSenderEmail === emailTerm);
-            const matchAdvUid = uidTerm && (mAdvocateUid === uidTerm || mReceiverUid === uidTerm || mSenderUid === uidTerm);
-            return matchAdvEmail || matchAdvUid;
-          }
-
-          if (role === 'client') {
-            const matchClientEmail = emailTerm && (mClientEmail === emailTerm || mReceiverEmail === emailTerm || mSenderEmail === emailTerm);
-            const matchClientUid = uidTerm && (mClientUid === uidTerm || mReceiverUid === uidTerm || mSenderUid === uidTerm);
-            return matchClientEmail || matchClientUid;
-          }
-
-          // Universal match for this user's participation
-          const matchEmail = emailTerm && (
-            mSenderEmail === emailTerm ||
-            mReceiverEmail === emailTerm ||
-            mClientEmail === emailTerm ||
-            mAdvocateEmail === emailTerm ||
-            (m.clientName && m.clientName.toLowerCase().includes(emailTerm)) ||
-            (m.advocateName && m.advocateName.toLowerCase().includes(emailTerm))
-          );
-
-          const matchUid = uidTerm && (
-            mSenderUid === uidTerm ||
-            mReceiverUid === uidTerm ||
-            mClientUid === uidTerm ||
-            mAdvocateUid === uidTerm
-          );
-
-          return matchEmail || matchUid;
-        });
-      return deduplicateMessages(filtered);
+      const list = readStoredMessagesRaw();
+      return filterMessagesForScope(list, {
+        userEmail: userEmailOrName,
+        userUid,
+        conversationId,
+        role,
+        caseNumber,
+        peerEmail,
+        peerUid,
+      });
     } catch (e) {
-      return deduplicateMessages(INITIAL_MESSAGES);
+      return [];
     }
   },
 
@@ -2917,85 +4291,85 @@ Status           : ${doc.status || 'Verified'}
     try {
       const emailTerm = (advocateEmail || '').toLowerCase().trim();
       const uidTerm = advocateUid ? String(advocateUid).trim() : '';
+      if (!emailTerm && !uidTerm) return [];
 
-      // Get all messages where this advocate is involved (as sender, receiver, or assigned advocate)
-      const allMessages = nyaySetuDataService.getMessages(advocateEmail, advocateUid, null, 'advocate');
-      const assignedCases = nyaySetuDataService.getCasesForAdvocate(advocateEmail, advocateUid);
+      const allMessages = nyaySetuDataService.getMessages(emailTerm, uidTerm, null, 'advocate');
+      const assignedCases = nyaySetuDataService.getCasesForAdvocate(emailTerm, uidTerm);
 
       const convMap = new Map();
 
-      // Seed with assigned cases so assigned clients appear in the advocate's messages list
+      // Seed with assigned cases so assigned clients appear in the advocate's messages list (with 0 messages/unread initially)
       assignedCases.forEach((c) => {
         const clientEmail = (c.clientEmail || '').toLowerCase().trim();
         const clientName = c.client || c.clientName || 'Client Litigant';
-        const clientUid = c.clientId || c.clientUid || 'client';
+        const clientUid = c.clientId || c.clientUid || '';
         const caseNumber = c.caseNumber || 'General';
-        const key = clientEmail || clientUid;
-
-        const aClean = (emailTerm || 'adv').replace(/[^a-z0-9]/g, '_');
-        const cClean = (clientEmail || 'client').replace(/[^a-z0-9]/g, '_');
-
-        // Look up any existing messages for this client and case!
-        const existingCaseMsgs = nyaySetuDataService.getMessages(clientEmail, clientUid, null, 'advocate', caseNumber, emailTerm);
-        const lastMsg = (existingCaseMsgs && existingCaseMsgs.length > 0) ? existingCaseMsgs[existingCaseMsgs.length - 1] : null;
+        const key = clientEmail || clientUid || `case_${c.id || caseNumber}`;
+        const canonicalConvId = buildCanonicalConversationId(emailTerm || uidTerm, clientEmail || clientUid || key);
 
         convMap.set(key, {
           key,
-          conversationId: `conv_${[aClean, cClean].sort().join('_')}`,
+          conversationId: canonicalConvId,
           caseNumber,
           caseTitle: c.matterType || c.title || 'Legal Proceedings',
           clientName,
           clientEmail,
-          clientUid,
+          clientUid: clientUid || key,
           advocateEmail: emailTerm,
           advocateUid: uidTerm,
-          lastMessage: lastMsg,
-          unreadCount: (existingCaseMsgs || []).filter((m) => m.senderRole === 'client' && (!m.isRead || m.status !== 'read')).length,
-          updatedAt: lastMsg?.timestamp || c.filingDate || 'Recently',
+          lastMessage: null,
+          unreadCount: 0,
+          updatedAt: c.filingDate || 'Recently',
         });
       });
 
-      // Populate & add any client who has exchanged messages with this advocate
-      allMessages.forEach((m) => {
+      // Populate genuine messages & unread counts in a single deduplicated pass
+      deduplicateMessages(allMessages).forEach((m) => {
         const mSender = (m.senderEmail || '').toLowerCase().trim();
         const mReceiver = (m.receiverEmail || '').toLowerCase().trim();
         const mAdvocate = (m.advocateEmail || (m.senderRole === 'advocate' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
 
-        // Strict isolation check: Is this advocate actually a party to this message?
         const isThisAdvocateInvolved =
           (emailTerm && (mAdvocate === emailTerm || mSender === emailTerm || mReceiver === emailTerm)) ||
           (uidTerm && (m.advocateUid === uidTerm || m.senderUid === uidTerm || m.receiverUid === uidTerm));
-
         if (!isThisAdvocateInvolved) return;
 
-        // Determine client details from message
-        const isClientSender = m.senderRole === 'client' || (emailTerm && mSender !== emailTerm);
-        const clientEmail = (isClientSender ? (m.clientEmail || m.senderEmail) : (m.clientEmail || m.receiverEmail) || '').toLowerCase().trim();
-        const clientName = isClientSender ? (m.clientName || m.senderName) : (m.clientName || m.receiverName) || 'Client';
-        const clientUid = isClientSender ? (m.clientUid || m.senderUid) : (m.clientUid || m.receiverUid) || 'client';
+        const isSentByMe =
+          m.senderRole === 'advocate' ||
+          (emailTerm && mSender === emailTerm) ||
+          (uidTerm && m.senderUid === uidTerm);
+
+        const clientEmail = (isSentByMe ? (m.clientEmail || m.receiverEmail) : (m.clientEmail || m.senderEmail) || '').toLowerCase().trim();
+        const clientName = (isSentByMe ? (m.clientName || m.receiverName) : (m.clientName || m.senderName)) || 'Client';
+        const clientUid = (isSentByMe ? (m.clientUid || m.receiverUid) : (m.clientUid || m.senderUid)) || '';
+        const partyRole = isSentByMe
+          ? (m.receiverRole === 'citizen' ? 'citizen' : 'client')
+          : (m.senderRole === 'citizen' ? 'citizen' : 'client');
         const caseNumber = m.caseNumber || 'General';
 
         if (!clientEmail && !clientUid) return;
 
         const key = clientEmail || clientUid;
-        const aClean = (emailTerm || 'adv').replace(/[^a-z0-9]/g, '_');
-        const cClean = (clientEmail || 'client').replace(/[^a-z0-9]/g, '_');
-        const canonicalConvId = `conv_${[aClean, cClean].sort().join('_')}`;
+        const canonicalConvId = m.conversationId || buildCanonicalConversationId(emailTerm || uidTerm, clientEmail || clientUid);
 
         const existing = convMap.get(key) || {
           key,
           conversationId: canonicalConvId,
           caseNumber,
-          caseTitle: 'Client Legal Inquiry',
+          caseTitle: partyRole === 'citizen' ? 'Citizen Legal Inquiry' : 'Client Legal Inquiry',
           clientName,
           clientEmail,
-          clientUid,
+          clientUid: clientUid || key,
+          partyRole,
           advocateEmail: emailTerm,
           advocateUid: uidTerm,
           lastMessage: null,
           unreadCount: 0,
           updatedAt: 0,
         };
+        if (partyRole === 'citizen' && !existing.partyRole) {
+          existing.partyRole = 'citizen';
+        }
 
         const msgTime = new Date(m.createdAt || m.timestamp || 0).getTime();
         const existingTime = new Date(existing.lastMessage?.createdAt || existing.lastMessage?.timestamp || 0).getTime();
@@ -3010,7 +4384,7 @@ Status           : ${doc.status || 'Verified'}
           }
         }
 
-        if (isClientSender && (!m.isRead || m.status !== 'read')) {
+        if (!isSentByMe && !m.isRead && m.status !== 'read') {
           existing.unreadCount += 1;
         }
 
@@ -3035,63 +4409,95 @@ Status           : ${doc.status || 'Verified'}
     try {
       const emailTerm = (clientEmail || '').toLowerCase().trim();
       const uidTerm = clientUid ? String(clientUid).trim() : '';
+      if (!emailTerm && !uidTerm) return [];
 
-      const allMessages = nyaySetuDataService.getMessages(clientEmail, clientUid, null, 'client');
-      const clientCases = nyaySetuDataService.getCasesForClient(clientEmail, false, clientUid);
+      const allMessages = nyaySetuDataService.getMessages(emailTerm, uidTerm, null, 'client');
+      const clientCases = nyaySetuDataService.getCasesForClient(emailTerm, false, uidTerm);
+      const clientConsultations = nyaySetuDataService.getConsultations('client', emailTerm, uidTerm);
 
       const convMap = new Map();
 
-      // Seed with advocates from client cases
+      // Seed with advocates from client cases (with 0 unread count initially)
       clientCases.forEach((c) => {
-        const advEmail = (c.advocateEmail || 'rajeshwar.rao@nyaysetu.in').toLowerCase().trim();
-        const advName = c.advocate || c.advocateName || 'Adv. Rajeshwar Rao';
-        const advUid = c.advocateId || c.advocateUid || 'usr_adv_1';
+        const advEmail = (c.advocateEmail || '').toLowerCase().trim();
+        const advName = c.advocate || c.advocateName || '';
+        const advUid = c.advocateId || c.advocateUid || '';
+        if (!advEmail && !advUid && !advName) return;
+
+        const key = advEmail || advUid || advName.toLowerCase();
         const caseNumber = c.caseNumber || 'General';
-        const key = advEmail;
-
-        const aClean = advEmail.replace(/[^a-z0-9]/g, '_');
-        const cClean = (emailTerm || 'client').replace(/[^a-z0-9]/g, '_');
-
-        const existingCaseMsgs = nyaySetuDataService.getMessages(emailTerm, uidTerm, null, 'client', caseNumber, advEmail);
-        const lastMsg = (existingCaseMsgs && existingCaseMsgs.length > 0) ? existingCaseMsgs[existingCaseMsgs.length - 1] : null;
+        const canonicalConvId = buildCanonicalConversationId(advEmail || advUid || key, emailTerm || uidTerm);
 
         convMap.set(key, {
           key,
-          conversationId: `conv_${[aClean, cClean].sort().join('_')}`,
+          conversationId: canonicalConvId,
           caseNumber,
           caseTitle: c.matterType || c.title || 'Legal Proceedings',
-          advocateName: advName,
+          advocateName: advName || 'Assigned Counsel',
           advocateEmail: advEmail,
           advocateUid: advUid,
           clientEmail: emailTerm,
           clientUid: uidTerm,
-          lastMessage: lastMsg,
-          unreadCount: (existingCaseMsgs || []).filter((m) => m.senderRole === 'advocate' && (!m.isRead || m.status !== 'read')).length,
-          updatedAt: lastMsg?.timestamp || c.filingDate || 'Recently',
+          lastMessage: null,
+          unreadCount: 0,
+          updatedAt: c.filingDate || 'Recently',
         });
       });
 
-      // Populate & add advocates from message history
-      allMessages.forEach((m) => {
+      // Also include advocates from confirmed/scheduled consultations if not already present
+      clientConsultations.forEach((apt) => {
+        const advEmail = (apt.advocateEmail || '').toLowerCase().trim();
+        const advName = apt.advocateName || '';
+        const advUid = apt.advocateUid || apt.advocateId || '';
+        if (!advEmail && !advUid) return;
+        const key = advEmail || advUid;
+        if (convMap.has(key)) return;
+
+        const canonicalConvId = buildCanonicalConversationId(advEmail || advUid, emailTerm || uidTerm);
+        convMap.set(key, {
+          key,
+          conversationId: canonicalConvId,
+          caseNumber: apt.caseNumber || 'Consultation',
+          caseTitle: apt.purpose || 'Legal Consultation',
+          advocateName: advName || 'Assigned Counsel',
+          advocateEmail: advEmail,
+          advocateUid: advUid,
+          clientEmail: emailTerm,
+          clientUid: uidTerm,
+          lastMessage: null,
+          unreadCount: 0,
+          updatedAt: apt.dateTime || 'Recently',
+        });
+      });
+
+      // Populate genuine messages & unread counts in a single deduplicated pass
+      deduplicateMessages(allMessages).forEach((m) => {
         const mSender = (m.senderEmail || '').toLowerCase().trim();
         const mReceiver = (m.receiverEmail || '').toLowerCase().trim();
         const mClient = (m.clientEmail || (m.senderRole === 'client' ? m.senderEmail : m.receiverEmail) || '').toLowerCase().trim();
-        const isClientParty = mClient === emailTerm || mSender === emailTerm || mReceiver === emailTerm || (uidTerm && (m.clientUid === uidTerm || m.senderUid === uidTerm || m.receiverUid === uidTerm));
+        const isClientParty =
+          (emailTerm && (mClient === emailTerm || mSender === emailTerm || mReceiver === emailTerm)) ||
+          (uidTerm && (m.clientUid === uidTerm || m.senderUid === uidTerm || m.receiverUid === uidTerm));
         if (!isClientParty) return;
 
-        const isAdvocateSender = m.senderRole === 'advocate' || (emailTerm && mSender !== emailTerm);
-        const advEmail = (isAdvocateSender ? (m.advocateEmail || m.senderEmail) : (m.advocateEmail || m.receiverEmail) || 'rajeshwar.rao@nyaysetu.in').toLowerCase().trim();
-        const advName = isAdvocateSender ? (m.advocateName || m.senderName) : (m.advocateName || m.receiverName) || 'Adv. Rajeshwar Rao';
-        const advUid = isAdvocateSender ? (m.advocateUid || m.senderUid) : (m.advocateUid || m.receiverUid) || 'usr_adv_1';
+        const isSentByMe =
+          m.senderRole === 'client' ||
+          (emailTerm && mSender === emailTerm) ||
+          (uidTerm && m.senderUid === uidTerm);
+
+        const advEmail = (isSentByMe ? (m.advocateEmail || m.receiverEmail) : (m.advocateEmail || m.senderEmail) || '').toLowerCase().trim();
+        const advName = (isSentByMe ? (m.advocateName || m.receiverName) : (m.advocateName || m.senderName)) || 'Assigned Counsel';
+        const advUid = (isSentByMe ? (m.advocateUid || m.receiverUid) : (m.advocateUid || m.senderUid)) || '';
         const caseNumber = m.caseNumber || 'General';
 
-        const key = advEmail;
-        const aClean = advEmail.replace(/[^a-z0-9]/g, '_');
-        const cClean = (emailTerm || 'client').replace(/[^a-z0-9]/g, '_');
+        if (!advEmail && !advUid) return;
+
+        const key = advEmail || advUid;
+        const canonicalConvId = m.conversationId || buildCanonicalConversationId(advEmail || advUid, emailTerm || uidTerm);
 
         const existing = convMap.get(key) || {
           key,
-          conversationId: `conv_${[aClean, cClean].sort().join('_')}`,
+          conversationId: canonicalConvId,
           caseNumber,
           caseTitle: 'Legal Counsel',
           advocateName: advName,
@@ -3112,21 +4518,19 @@ Status           : ${doc.status || 'Verified'}
           if (m.caseNumber && m.caseNumber !== 'General') existing.caseNumber = m.caseNumber;
         }
 
-        if (isAdvocateSender && (!m.isRead || m.status !== 'read')) {
+        if (!isSentByMe && !m.isRead && m.status !== 'read') {
           existing.unreadCount += 1;
         }
 
         convMap.set(key, existing);
       });
 
-      // Default fallback if client has no conversations yet
-      if (convMap.size === 0) {
+      // Default demo fallback ONLY for the demo client account
+      if (convMap.size === 0 && (emailTerm === 'sunil.patil@vardhaman.in' || uidTerm === 'usr_cli_1' || uidTerm === 'usr_client_demo')) {
         const defaultAdvEmail = 'rajeshwar.rao@nyaysetu.in';
-        const aClean = defaultAdvEmail.replace(/[^a-z0-9]/g, '_');
-        const cClean = (emailTerm || 'client').replace(/[^a-z0-9]/g, '_');
         convMap.set(defaultAdvEmail, {
           key: defaultAdvEmail,
-          conversationId: `conv_${[aClean, cClean].sort().join('_')}`,
+          conversationId: buildCanonicalConversationId(defaultAdvEmail, emailTerm || uidTerm),
           caseNumber: 'CS/1402/2023',
           caseTitle: 'Commercial Summary Suit',
           advocateName: 'Adv. Rajeshwar Rao',
@@ -3161,27 +4565,27 @@ Status           : ${doc.status || 'Verified'}
     const nowIso = now.toISOString();
 
     const isAdvocateSender = msgData.senderRole === 'advocate';
-    const senderUid = msgData.senderUid || (isAdvocateSender ? (msgData.advocateUid || 'usr_adv_1') : (msgData.clientUid || 'usr_client_demo'));
-    const receiverUid = msgData.receiverUid || (isAdvocateSender ? (msgData.clientUid || 'usr_client_demo') : (msgData.advocateUid || 'usr_adv_1'));
+    const advocateEmail = (msgData.advocateEmail || (isAdvocateSender ? msgData.senderEmail : msgData.receiverEmail) || '').toLowerCase().trim();
+    const clientEmail = (msgData.clientEmail || (isAdvocateSender ? msgData.receiverEmail : msgData.senderEmail) || '').toLowerCase().trim();
 
-    const senderEmail = (msgData.senderEmail || (isAdvocateSender ? (msgData.advocateEmail || 'rajeshwar.rao@nyaysetu.in') : (msgData.clientEmail || 'sunil.patil@vardhaman.in'))).toLowerCase().trim();
-    const receiverEmail = (msgData.receiverEmail || (isAdvocateSender ? (msgData.clientEmail || 'sunil.patil@vardhaman.in') : (msgData.advocateEmail || 'rajeshwar.rao@nyaysetu.in'))).toLowerCase().trim();
+    const senderUid = msgData.senderUid || (isAdvocateSender ? (msgData.advocateUid || advocateEmail) : (msgData.clientUid || clientEmail));
+    const receiverUid = msgData.receiverUid || (isAdvocateSender ? (msgData.clientUid || clientEmail) : (msgData.advocateUid || advocateEmail));
 
-    const senderName = msgData.senderName || (isAdvocateSender ? 'Adv. Rajeshwar Rao' : 'Client');
-    const receiverName = msgData.receiverName || (isAdvocateSender ? (msgData.clientName || 'Sunil Patil') : 'Adv. Rajeshwar Rao');
+    const senderEmail = (msgData.senderEmail || (isAdvocateSender ? advocateEmail : clientEmail) || '').toLowerCase().trim();
+    const receiverEmail = (msgData.receiverEmail || (isAdvocateSender ? clientEmail : advocateEmail) || '').toLowerCase().trim();
 
-    const advocateEmail = (msgData.advocateEmail || (isAdvocateSender ? senderEmail : receiverEmail) || 'rajeshwar.rao@nyaysetu.in').toLowerCase().trim();
-    const clientEmail = (msgData.clientEmail || (isAdvocateSender ? receiverEmail : senderEmail) || 'sunil.patil@vardhaman.in').toLowerCase().trim();
-    const caseNumber = msgData.caseNumber || 'CS/1402/2023';
+    const senderName = msgData.senderName || (isAdvocateSender ? 'Assigned Counsel' : 'Client');
+    const receiverName = msgData.receiverName || (isAdvocateSender ? (msgData.clientName || 'Client') : (msgData.advocateName || 'Assigned Counsel'));
+    const caseNumber = msgData.caseNumber || 'General';
 
     // Canonical conversation ID ensuring both directions share identical thread between client and advocate
-    const aClean = advocateEmail.replace(/[^a-z0-9]/g, '_');
-    const cClean = clientEmail.replace(/[^a-z0-9]/g, '_');
-    const conversationId = msgData.conversationId || `conv_${[aClean, cClean].sort().join('_')}`;
+    const conversationId =
+      msgData.conversationId ||
+      buildCanonicalConversationId(advocateEmail || msgData.advocateUid || 'adv', clientEmail || msgData.clientUid || 'client');
     const textTrimmed = (msgData.text || '').trim();
 
     // 1. Double-send debounce guard: prevent duplicate API calls, writes & state mutations within 2.5s
-    const dedupeKey = `${conversationId}___${senderUid}___${textTrimmed}___${msgData.attachment?.name || ''}`;
+    const dedupeKey = `${conversationId}___${senderUid || senderEmail}___${textTrimmed}___${msgData.attachment?.name || ''}`;
     if (recentSendCache.has(dedupeKey)) {
       const cached = recentSendCache.get(dedupeKey);
       if (nowMs - cached.time < 2500) {
@@ -3190,13 +4594,14 @@ Status           : ${doc.status || 'Verified'}
       }
     }
 
-    const list = nyaySetuDataService.getMessages();
+    const existingList = readStoredMessagesRaw();
 
     // 2. Prevent inserting existing duplicate if already recorded
-    const alreadyExists = list.find((m) =>
+    const alreadyExists = existingList.find((m) =>
       m.conversationId === conversationId &&
-      m.senderUid === senderUid &&
+      (m.senderUid === senderUid || (senderEmail && (m.senderEmail || '').toLowerCase() === senderEmail)) &&
       (m.text || '').trim() === textTrimmed &&
+      (m.attachment?.name || '') === (msgData.attachment?.name || '') &&
       Math.abs(new Date(m.createdAt || m.timestamp || 0).getTime() - nowMs) < 2500
     );
     if (alreadyExists) {
@@ -3258,59 +4663,96 @@ Status           : ${doc.status || 'Verified'}
       readAt: null,
     };
 
+    const cleanFirestoreMsg = Object.fromEntries(
+      Object.entries(newMsg).filter(([, v]) => v !== undefined)
+    );
+
+    // Save to Firebase Firestore FIRST so the UI only displays the message after successful saving
+    if (db) {
+      await setDoc(doc(db, 'messages', newMsg.id), cleanFirestoreMsg, { merge: true });
+    }
+
     recentSendCache.set(dedupeKey, { time: nowMs, msg: newMsg });
     for (const [k, v] of recentSendCache.entries()) {
       if (nowMs - v.time > 10000) recentSendCache.delete(k);
     }
 
-    const updated = deduplicateMessages([...list, newMsg]);
-    localStorage.setItem(MESSAGES_KEY, JSON.stringify(updated));
-
-    // Save to Firebase Firestore collection 'messages'
+    const latestList = readStoredMessagesRaw();
+    const updated = deduplicateMessages([...latestList, newMsg]);
     try {
-      if (db) {
-        await setDoc(doc(db, 'messages', newMsg.id), newMsg, { merge: true });
-      }
-    } catch (fsErr) {
-      console.warn('Firestore message save warning:', fsErr.message);
-    }
+      localStorage.setItem(MESSAGES_KEY, JSON.stringify(updated));
+    } catch (_) {}
 
     // Determine target recipient for real-time notification
-    const targetRoles = isAdvocateSender ? ['client'] : ['advocate'];
-    const notifRecipientEmail = isAdvocateSender ? newMsg.clientEmail : newMsg.advocateEmail;
-    const notifRecipientUid = isAdvocateSender ? newMsg.clientUid : newMsg.advocateUid;
+    const senderResolved = resolveUserRecord({
+      uid: newMsg.senderUid,
+      email: newMsg.senderEmail,
+      name: newMsg.senderName,
+      role: newMsg.senderRole,
+    });
+    const resolvedOtherRole = isAdvocateSender
+      ? (msgData.receiverRole === 'citizen' || msgData.partyRole === 'citizen' ? 'citizen' : 'client')
+      : 'advocate';
+    const receiverResolved = resolveUserRecord({
+      uid: newMsg.receiverUid || (isAdvocateSender ? newMsg.clientUid : newMsg.advocateUid),
+      email: newMsg.receiverEmail || (isAdvocateSender ? newMsg.clientEmail : newMsg.advocateEmail),
+      name: newMsg.receiverName || (isAdvocateSender ? newMsg.clientName : newMsg.advocateName),
+      role: resolvedOtherRole,
+    });
+
+    const finalSenderUid = senderResolved.uid || newMsg.senderUid || newMsg.senderEmail || '';
+    const finalRecipientUid = receiverResolved.uid || (isAdvocateSender ? newMsg.clientUid : newMsg.advocateUid) || newMsg.receiverUid || '';
+    const finalRecipientEmail = (receiverResolved.email || newMsg.receiverEmail || (isAdvocateSender ? newMsg.clientEmail : newMsg.advocateEmail) || '').toLowerCase().trim();
+
+    const targetRoles = isAdvocateSender
+      ? (resolvedOtherRole === 'citizen' ? ['citizen', 'client'] : ['client', 'citizen'])
+      : ['advocate'];
 
     const notifMessageText = newMsg.text
       ? (newMsg.text.length > 80 ? newMsg.text.substring(0, 80) + '...' : newMsg.text)
       : (newMsg.attachment ? `📎 Attached document: ${newMsg.attachment.name}` : 'New message received');
 
-    await nyaySetuDataService.addNotification({
-      title: `New Message from ${newMsg.senderName}`,
-      message: notifMessageText,
-      category: 'messages',
-      type: 'message',
-      targetRoles,
-      senderUid: newMsg.senderUid,
-      receiverUid: newMsg.receiverUid,
-      senderName: newMsg.senderName,
-      senderEmail: newMsg.senderEmail,
-      senderRole: newMsg.senderRole,
-      receiverName: newMsg.receiverName,
-      receiverEmail: newMsg.receiverEmail,
-      clientName: newMsg.clientName,
-      clientEmail: newMsg.clientEmail,
-      clientUid: newMsg.clientUid,
-      advocateName: newMsg.advocateName,
-      advocateEmail: newMsg.advocateEmail,
-      advocateUid: newMsg.advocateUid,
-      caseNumber: newMsg.caseNumber,
-      caseNo: newMsg.caseNumber,
-      conversationId: newMsg.conversationId,
-      priority: 'urgent',
-      time: 'Just now',
-      isRead: false,
-      userId: notifRecipientUid,
-    });
+    try {
+      if (finalRecipientUid || finalRecipientEmail) {
+        await nyaySetuDataService.addNotification({
+          id: `notif_msg_${newMsg.id}`,
+          dedupeKey: `msg_${newMsg.id}`,
+          title: `New Message from ${newMsg.senderName}`,
+          message: notifMessageText,
+          category: 'messages',
+          type: 'message',
+          notificationType: 'message',
+          targetRoles,
+          senderUserId: finalSenderUid,
+          senderUid: finalSenderUid,
+          recipientUserId: finalRecipientUid,
+          receiverUid: finalRecipientUid,
+          recipientEmail: finalRecipientEmail,
+          recipientRole: resolvedOtherRole,
+          senderName: newMsg.senderName,
+          senderEmail: newMsg.senderEmail,
+          senderRole: newMsg.senderRole,
+          receiverName: newMsg.receiverName,
+          receiverEmail: finalRecipientEmail,
+          clientName: newMsg.clientName,
+          clientEmail: newMsg.clientEmail,
+          clientUid: newMsg.clientUid,
+          advocateName: newMsg.advocateName,
+          advocateEmail: newMsg.advocateEmail,
+          advocateUid: newMsg.advocateUid,
+          relatedCaseId: newMsg.caseId || (newMsg.caseNumber && newMsg.caseNumber !== 'General' ? newMsg.caseNumber : null),
+          relatedConversationId: newMsg.conversationId,
+          caseNumber: newMsg.caseNumber,
+          caseNo: newMsg.caseNumber,
+          conversationId: newMsg.conversationId,
+          route: isAdvocateSender ? (resolvedOtherRole === 'citizen' ? '/messages' : '/messages') : '/messages',
+          priority: 'urgent',
+          time: 'Just now',
+          isRead: false,
+          userId: finalRecipientUid,
+        });
+      }
+    } catch (_) {}
 
     notifyDataChange('messages', updated);
     return newMsg;
@@ -3318,18 +4760,38 @@ Status           : ${doc.status || 'Verified'}
 
   markMessagesAsRead: async (conversationId, readerEmail = null, readerUid = null) => {
     try {
-      const list = nyaySetuDataService.getMessages();
+      const rEmail = (readerEmail || '').toLowerCase().trim();
+      const rUid = readerUid ? String(readerUid).trim() : '';
+      if (!rEmail && !rUid) return;
+
+      const list = readStoredMessagesRaw();
       let hasChanges = false;
       const nowIso = new Date().toISOString();
+      const updatedIds = [];
+
       const updated = list.map((m) => {
         if (conversationId && m.conversationId !== conversationId) return m;
-        // Check if message was received by reader
-        const isFromOther = (readerEmail && (m.senderEmail || '').toLowerCase() !== readerEmail.toLowerCase()) ||
-                            (readerUid && m.senderUid !== readerUid) ||
-                            (readerEmail && (m.receiverEmail || '').toLowerCase() === readerEmail.toLowerCase()) ||
-                            (readerUid && m.receiverUid === readerUid);
-        if (isFromOther && (!m.isRead || m.status !== 'read')) {
+
+        const mSenderEmail = (m.senderEmail || '').toLowerCase().trim();
+        const mSenderUid = m.senderUid ? String(m.senderUid).trim() : '';
+        const mReceiverEmail = (m.receiverEmail || '').toLowerCase().trim();
+        const mReceiverUid = m.receiverUid ? String(m.receiverUid).trim() : '';
+
+        // Never mark the reader's own sent messages as read
+        const isSentByReader =
+          (rEmail && mSenderEmail === rEmail) ||
+          (rUid && mSenderUid === rUid);
+        if (isSentByReader) return m;
+
+        const isAddressedToReader =
+          (rEmail && mReceiverEmail === rEmail) ||
+          (rUid && mReceiverUid === rUid) ||
+          (rEmail && (m.advocateEmail?.toLowerCase() === rEmail || m.clientEmail?.toLowerCase() === rEmail)) ||
+          (rUid && (m.advocateUid === rUid || m.clientUid === rUid));
+
+        if (isAddressedToReader && (!m.isRead && m.status !== 'read')) {
           hasChanges = true;
+          updatedIds.push(m.id);
           return {
             ...m,
             isRead: true,
@@ -3344,31 +4806,78 @@ Status           : ${doc.status || 'Verified'}
         localStorage.setItem(MESSAGES_KEY, JSON.stringify(updated));
         notifyDataChange('messages', updated);
 
-        if (db) {
-          const toUpdate = updated.filter((m) => m.isRead && m.readAt === nowIso && (!conversationId || m.conversationId === conversationId));
-          for (const item of toUpdate) {
+        if (db && updatedIds.length > 0) {
+          for (const msgId of updatedIds) {
             try {
-              await setDoc(doc(db, 'messages', item.id), { isRead: true, status: 'read', readAt: nowIso }, { merge: true });
+              await setDoc(doc(db, 'messages', msgId), { isRead: true, status: 'read', readAt: nowIso }, { merge: true });
             } catch (e) {}
           }
         }
+      }
+
+      // Also mark any unread message notifications for this conversation and reader as read
+      if (conversationId) {
+        try {
+          const allLocal = JSON.parse(localStorage.getItem(NOTIFICATIONS_KEY) || '[]');
+          const matchingNotifs = (Array.isArray(allLocal) ? allLocal : []).filter(
+            (n) =>
+              n &&
+              !n.isRead &&
+              (n.notificationType === 'message' || n.category === 'messages' || n.type === 'message') &&
+              (n.relatedConversationId === conversationId || n.conversationId === conversationId) &&
+              doesNotificationBelongToUser(n, { userId: rUid, userEmail: rEmail })
+          );
+          for (const mn of matchingNotifs) {
+            await nyaySetuDataService.markAsRead(mn.id || mn.notificationId, rUid, rEmail);
+          }
+        } catch (_) {}
       }
     } catch (e) {
       console.warn('markMessagesAsRead failed:', e);
     }
   },
 
-  getUnreadMessagesCount: (userEmail, userUid = null, conversationId = null) => {
+  getUnreadMessagesCount: (userEmail, userUid = null, conversationId = null, role = null) => {
     try {
-      const list = nyaySetuDataService.getMessages();
       const emailTerm = (userEmail || '').toLowerCase().trim();
+      const uidTerm = userUid ? String(userUid).trim() : '';
+      const normRole = role ? role.toLowerCase().trim() : '';
+      if (!emailTerm && !uidTerm) return 0;
+
+      const list = readStoredMessagesRaw();
       return list.filter((m) => {
+        if (!m || isLegacySeedMessage(m)) return false;
         if (conversationId && m.conversationId !== conversationId) return false;
-        if (m.isRead) return false;
-        const isReceiver = (emailTerm && (m.receiverEmail || '').toLowerCase() === emailTerm) ||
-                           (userUid && m.receiverUid === userUid) ||
-                           (emailTerm && (m.senderEmail || '').toLowerCase() !== emailTerm);
-        return isReceiver;
+        if (m.isRead || m.status === 'read') return false;
+
+        const mSenderEmail = (m.senderEmail || '').toLowerCase().trim();
+        const mSenderUid = m.senderUid ? String(m.senderUid).trim() : '';
+        const mReceiverEmail = (m.receiverEmail || '').toLowerCase().trim();
+        const mReceiverUid = m.receiverUid ? String(m.receiverUid).trim() : '';
+        const mAdvEmail = (m.advocateEmail || '').toLowerCase().trim();
+        const mAdvUid = m.advocateUid ? String(m.advocateUid).trim() : '';
+        const mCliEmail = (m.clientEmail || '').toLowerCase().trim();
+        const mCliUid = m.clientUid ? String(m.clientUid).trim() : '';
+
+        // Never count messages sent by this user
+        const isSentByMe =
+          (emailTerm && mSenderEmail === emailTerm) ||
+          (uidTerm && mSenderUid === uidTerm);
+        if (isSentByMe) return false;
+
+        if (normRole && m.senderRole && m.senderRole.toLowerCase() === normRole) {
+          return false;
+        }
+
+        const isDirectReceiver =
+          (emailTerm && mReceiverEmail === emailTerm) ||
+          (uidTerm && mReceiverUid === uidTerm);
+
+        const isRoleScopedReceiver =
+          (normRole === 'advocate' && (m.senderRole === 'client' || m.senderRole === 'citizen') && ((emailTerm && mAdvEmail === emailTerm) || (uidTerm && mAdvUid === uidTerm))) ||
+          ((normRole === 'client' || normRole === 'citizen') && m.senderRole === 'advocate' && ((emailTerm && mCliEmail === emailTerm) || (uidTerm && mCliUid === uidTerm)));
+
+        return Boolean(isDirectReceiver || isRoleScopedReceiver);
       }).length;
     } catch (e) {
       return 0;
@@ -3453,84 +4962,95 @@ Status           : ${doc.status || 'Verified'}
       console.warn('Firestore legal aid save failed:', e.message);
     }
 
-    // Workflow 6: Citizen confirmation notification
-    nyaySetuDataService.addNotification({
-      title: `Legal Aid Application Submitted (${generatedAppId})`,
-      message: `Your request (${newRequest.category}) has been registered with ${newRequest.dlsaOffice}. Tracking ID: ${generatedAppId}.`,
-      category: 'ecourts',
-      targetRoles: ['citizen'],
-      clientEmail: newRequest.applicantEmail,
+    // Workflow 6: Citizen confirmation notification (only for submitting citizen)
+    const applicantResolved = resolveUserRecord({
+      uid: newRequest.applicantUid || newRequest.citizenUid,
+      email: newRequest.applicantEmail,
+      name: newRequest.applicantName,
+      role: 'citizen',
     });
+    if (applicantResolved.uid || applicantResolved.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `legal_aid_submit_${generatedAppId}`,
+        title: `Legal Aid Application Submitted (${generatedAppId})`,
+        message: `Your request (${newRequest.category}) has been registered with ${newRequest.dlsaOffice}. Tracking ID: ${generatedAppId}.`,
+        category: 'ecourts',
+        notificationType: 'legal_aid',
+        senderUserId: applicantResolved.uid || '',
+        senderRole: 'citizen',
+        recipientUserId: applicantResolved.uid || '',
+        recipientEmail: applicantResolved.email || newRequest.applicantEmail || '',
+        recipientRole: 'citizen',
+        targetRoles: ['citizen'],
+        clientEmail: applicantResolved.email || newRequest.applicantEmail || '',
+        clientUid: applicantResolved.uid || '',
+        route: '/ecourts-search',
+      });
+    }
 
     notifyDataChange('legal_aid', updated);
     return newRequest;
   },
 
   // --- NOTIFICATIONS ---
-  subscribeToAdvocateNotifications: (advocateUid, advocateEmail, onUpdate) => {
+  subscribeToUserNotifications: ({ userId = '', userEmail = '', role = '' } = {}, onUpdate) => {
+    const uidTerm = String(userId || '').trim();
+    const emailTerm = String(userEmail || '').toLowerCase().trim();
+    const normRole = String(role || '').toLowerCase().trim();
+
+    if (!uidTerm && !emailTerm && normRole !== 'admin') {
+      if (typeof onUpdate === 'function') onUpdate([]);
+      return () => {};
+    }
+
+    const scopedKey = getScopedNotificationsStorageKey(uidTerm, emailTerm, normRole);
+
     try {
+      if (!db) {
+        const cached = nyaySetuDataService.getNotifications(normRole, emailTerm, uidTerm);
+        if (typeof onUpdate === 'function') onUpdate(cached);
+        return () => {};
+      }
+
       const notifsCol = collection(db, 'notifications');
 
       const unsubscribe = onSnapshot(
         notifsCol,
-        async (snapshot) => {
-          let list = [];
+        (snapshot) => {
+          const remoteList = [];
           snapshot.forEach((docSnap) => {
-            list.push({ id: docSnap.id, ...docSnap.data() });
+            remoteList.push({ id: docSnap.id, ...docSnap.data() });
           });
 
-          // Filter notifications for this advocate by UID, email, or role
-          const advocateNotifs = list.filter((n) => {
-            if (!n) return false;
-            if (advocateUid && (n.userId === advocateUid || n.advocateUid === advocateUid || n.uid === advocateUid || n.receiverUid === advocateUid)) return true;
-            if (advocateEmail && ((n.advocateEmail && n.advocateEmail.toLowerCase() === advocateEmail.toLowerCase()) || (n.receiverEmail && n.receiverEmail.toLowerCase() === advocateEmail.toLowerCase()))) return true;
-            if (Array.isArray(n.targetRoles) && n.targetRoles.includes('advocate') && (!n.userId || n.userId === advocateUid || !n.receiverUid || n.receiverUid === advocateUid)) return true;
-            return false;
-          });
-
-          // Auto-seed initial default notifications into Firestore if none exist yet for this advocate
-          if (advocateNotifs.length === 0) {
-            const seedPromises = ADVOCATE_SEED_NOTIFICATIONS.map((item, index) => {
-              const safeUid = (advocateUid || 'adv').replace(/[^a-zA-Z0-9]/g, '_');
-              const notifId = `notif_${safeUid}_${index + 1}`;
-              const seedDoc = {
-                ...item,
-                id: notifId,
-                userId: advocateUid || 'usr_adv_1',
-                advocateUid: advocateUid || 'usr_adv_1',
-                advocateEmail: advocateEmail || 'rajeshwar.rao@nyaysetu.in',
-              };
-              return setDoc(doc(db, 'notifications', notifId), seedDoc, { merge: true });
-            });
-
-            try {
-              await Promise.all(seedPromises);
-              return; // onSnapshot will re-fire with newly created records
-            } catch (seedErr) {
-              console.warn('Auto-seed advocate notifications failed:', seedErr);
-            }
-          }
-
-          // Sort descending: latest first
-          advocateNotifs.sort((a, b) => {
-            const timeA = new Date(a.createdAt || a.date || 0).getTime();
-            const timeB = new Date(b.createdAt || b.date || 0).getTime();
-            return timeB - timeA;
-          });
-
-          // Update local storage backup cache
+          // Merge Firestore + scoped/shared local notifications, preserving read status safely
+          let localList = [];
           try {
-            localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(advocateNotifs));
+            const scopedRaw = localStorage.getItem(scopedKey);
+            const sharedRaw = localStorage.getItem(NOTIFICATIONS_KEY);
+            localList = [
+              ...(scopedRaw ? JSON.parse(scopedRaw) : []),
+              ...(sharedRaw ? JSON.parse(sharedRaw) : []),
+            ];
+          } catch (_) {}
+
+          const mergedAll = deduplicateNotifications([...remoteList, ...localList]);
+          const userNotifs = deduplicateNotifications(
+            mergedAll.filter((n) => doesNotificationBelongToUser(n, { userId: uidTerm, userEmail: emailTerm, role: normRole }))
+          );
+
+          try {
+            localStorage.setItem(scopedKey, JSON.stringify(userNotifs));
+            localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(userNotifs));
           } catch (e) {}
 
           if (typeof onUpdate === 'function') {
-            onUpdate(advocateNotifs);
+            onUpdate(userNotifs);
           }
-          notifyDataChange('notifications', advocateNotifs);
+          notifyDataChange('notifications', userNotifs);
         },
         (error) => {
           console.warn('Real-time notifications listener error, falling back to cache:', error);
-          const cached = nyaySetuDataService.getNotifications('advocate', advocateEmail, advocateUid);
+          const cached = nyaySetuDataService.getNotifications(normRole, emailTerm, uidTerm);
           if (typeof onUpdate === 'function') {
             onUpdate(cached);
           }
@@ -3539,8 +5059,8 @@ Status           : ${doc.status || 'Verified'}
 
       return unsubscribe;
     } catch (err) {
-      console.warn('Failed to subscribe to advocate notifications:', err);
-      const cached = nyaySetuDataService.getNotifications('advocate', advocateEmail, advocateUid);
+      console.warn('Failed to subscribe to notifications:', err);
+      const cached = nyaySetuDataService.getNotifications(normRole, emailTerm, uidTerm);
       if (typeof onUpdate === 'function') {
         onUpdate(cached);
       }
@@ -3548,64 +5068,173 @@ Status           : ${doc.status || 'Verified'}
     }
   },
 
+  subscribeToAdvocateNotifications: (advocateUid, advocateEmail, onUpdate) => {
+    return nyaySetuDataService.subscribeToUserNotifications(
+      { userId: advocateUid, userEmail: advocateEmail, role: 'advocate' },
+      onUpdate
+    );
+  },
+
   getNotifications: (role, userEmail, userUid) => {
     try {
-      const data = localStorage.getItem(NOTIFICATIONS_KEY);
-      const list = data ? JSON.parse(data) : INITIAL_NOTIFICATIONS;
-      if (!data) localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(INITIAL_NOTIFICATIONS));
+      const uidTerm = String(userUid || '').trim();
+      const emailTerm = String(userEmail || '').toLowerCase().trim();
+      const normRole = String(role || '').toLowerCase().trim();
+      if (!uidTerm && !emailTerm && normRole !== 'admin') return [];
 
-      return list.filter((n) => {
-        if (!role) return true;
-        const normalizedRole = role.toLowerCase();
+      const scopedKey = getScopedNotificationsStorageKey(uidTerm, emailTerm, normRole);
+      const scopedRaw = localStorage.getItem(scopedKey);
+      const sharedRaw = localStorage.getItem(NOTIFICATIONS_KEY);
+      const combined = [
+        ...(scopedRaw ? JSON.parse(scopedRaw) : []),
+        ...(sharedRaw ? JSON.parse(sharedRaw) : []),
+      ];
 
-        // Match direct UID if provided
-        if (userUid && (n.userId === userUid || n.advocateUid === userUid || n.receiverUid === userUid || n.clientUid === userUid)) return true;
-
-        const roleMatches = !n.targetRoles || n.targetRoles.includes(normalizedRole) || n.targetRoles.includes('all');
-        if (!roleMatches) return false;
-
-        // If targeted to a specific client/citizen email, verify
-        if (n.clientEmail && userEmail && normalizedRole !== 'advocate') {
-          return n.clientEmail.toLowerCase() === userEmail.toLowerCase();
-        }
-        return true;
-      });
+      return deduplicateNotifications(
+        combined.filter((n) => doesNotificationBelongToUser(n, { userId: uidTerm, userEmail: emailTerm, role: normRole }))
+      );
     } catch (e) {
-      return INITIAL_NOTIFICATIONS;
+      return [];
     }
   },
 
   addNotification: async (notifData) => {
     try {
-      const notifId = notifData.id || `notif-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-      const nowIso = new Date().toISOString();
+      if (!notifData) return null;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const activeUser = getActiveSessionUser();
+
+      const senderRole = String(notifData.senderRole || activeUser?.role || 'system').toLowerCase().trim();
+      const senderUserId = String(notifData.senderUserId || notifData.senderUid || activeUser?.uid || activeUser?.id || '').trim();
+      const senderEmail = String(notifData.senderEmail || activeUser?.email || '').toLowerCase().trim();
+
+      const targetRoles = Array.isArray(notifData.targetRoles)
+        ? notifData.targetRoles.map((r) => String(r || '').toLowerCase().trim()).filter(Boolean)
+        : notifData.recipientRole
+        ? [String(notifData.recipientRole).toLowerCase().trim()]
+        : [];
+      const recipientRole = String(notifData.recipientRole || targetRoles[0] || '').toLowerCase().trim();
+
+      const rawRecipientUid = String(
+        notifData.recipientUserId ||
+          notifData.receiverUid ||
+          notifData.userId ||
+          (recipientRole === 'advocate' ? notifData.advocateUid : '') ||
+          (recipientRole === 'client' ? notifData.clientUid : '') ||
+          (recipientRole === 'citizen' ? notifData.citizenUid || notifData.clientUid : '') ||
+          ''
+      ).trim();
+
+      const rawRecipientEmail = String(
+        notifData.recipientEmail ||
+          notifData.receiverEmail ||
+          (recipientRole === 'advocate' ? notifData.advocateEmail : '') ||
+          (recipientRole === 'client' || recipientRole === 'citizen' ? notifData.clientEmail : '') ||
+          ''
+      )
+        .toLowerCase()
+        .trim();
+
+      const resolvedRecipient = !notifData.isBroadcast && (rawRecipientUid || rawRecipientEmail)
+        ? resolveUserRecord({ uid: rawRecipientUid, email: rawRecipientEmail, role: recipientRole })
+        : { uid: rawRecipientUid, email: rawRecipientEmail };
+
+      const recipientUserId = resolvedRecipient.uid || rawRecipientUid || '';
+      const recipientEmail = (resolvedRecipient.email || rawRecipientEmail || '').toLowerCase().trim();
+
+      // Prevent notifications with no recipient unless explicitly a broadcast or admin alert
+      if (!notifData.isBroadcast && recipientRole !== 'admin' && recipientRole !== 'all' && !recipientUserId && !recipientEmail) {
+        return null;
+      }
+
+      const notificationType = notifData.notificationType || notifData.type || notifData.category || 'general';
+      const relatedCaseId = notifData.relatedCaseId || notifData.caseId || notifData.caseNumber || notifData.caseNo || null;
+      const relatedConversationId = notifData.relatedConversationId || notifData.conversationId || null;
+
+      const dedupeKey =
+        notifData.dedupeKey ||
+        `${recipientUserId || recipientEmail}___${senderUserId}___${notificationType}___${relatedConversationId || relatedCaseId || ''}___${notifData.title || ''}___${notifData.message || ''}`;
+
+      // Suppress duplicate events in memory/storage
+      const cachedEntry = recentNotifCache.get(dedupeKey);
+      if (cachedEntry && nowMs - cachedEntry.time < 5000) {
+        return cachedEntry.notif;
+      }
+
+      const existingRaw = localStorage.getItem(NOTIFICATIONS_KEY);
+      const existingList = existingRaw ? JSON.parse(existingRaw) : [];
+      if (Array.isArray(existingList)) {
+        const duplicateExisting = existingList.find(
+          (item) => item && item.dedupeKey === dedupeKey && (notifData.dedupeKey || Math.abs(nowMs - new Date(item.createdAt || 0).getTime()) < 5000)
+        );
+        if (duplicateExisting) {
+          recentNotifCache.set(dedupeKey, { time: nowMs, notif: duplicateExisting });
+          return duplicateExisting;
+        }
+      }
+
+      const notifId = notifData.id || notifData.notificationId || `notif-${nowMs}-${Math.random().toString(36).substring(2, 6)}`;
+
       const newNotif = {
         ...notifData,
         id: notifId,
+        notificationId: notifId,
+        recipientUserId: recipientUserId || null,
+        receiverUid: recipientUserId || null,
+        userId: recipientUserId || null,
+        recipientEmail: recipientEmail || null,
+        receiverEmail: recipientEmail || null,
+        senderUserId: senderUserId || null,
+        senderUid: senderUserId || null,
+        senderEmail: senderEmail || null,
+        senderRole,
+        recipientRole: recipientRole || 'all',
+        targetRoles: targetRoles.length > 0 ? targetRoles : [recipientRole || 'all'],
+        notificationType,
+        relatedCaseId,
+        relatedConversationId,
+        dedupeKey,
         time: notifData.time || 'Just now',
         isRead: false,
         date: notifData.date || nowIso,
         createdAt: notifData.createdAt || nowIso,
       };
 
-      // Persist to Firebase Firestore
+      recentNotifCache.set(dedupeKey, { time: nowMs, notif: newNotif });
+
+      // Update LocalStorage cache immediately (and recipient scoped cache) before Firestore network I/O
+      const safeExisting = Array.isArray(existingList) ? existingList : [];
+      const updatedShared = deduplicateNotifications([newNotif, ...safeExisting.filter((n) => n.id !== notifId)]);
+      localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(updatedShared));
+
+      if (recipientUserId || recipientEmail) {
+        const rScopedKey = getScopedNotificationsStorageKey(recipientUserId, recipientEmail, recipientRole);
+        try {
+          const prevScoped = JSON.parse(localStorage.getItem(rScopedKey) || '[]');
+          const nextScoped = deduplicateNotifications([newNotif, ...(Array.isArray(prevScoped) ? prevScoped : [])]);
+          localStorage.setItem(rScopedKey, JSON.stringify(nextScoped));
+        } catch (_) {}
+      }
+
+      notifyDataChange('notifications', updatedShared);
+
+      // Persist to Firebase Firestore with timeout so UI never blocks offline
       try {
         if (db) {
           const cleanNotif = Object.fromEntries(
             Object.entries(newNotif).filter(([_, v]) => v !== undefined)
           );
-          await setDoc(doc(db, 'notifications', notifId), cleanNotif, { merge: true });
+          const writeTask = setDoc(doc(db, 'notifications', notifId), cleanNotif, { merge: true });
+          const timeoutTask = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Firestore notification write timeout')), 2500)
+          );
+          await Promise.race([writeTask, timeoutTask]);
         }
       } catch (fsErr) {
         console.warn('Firestore addNotification warning:', fsErr?.message);
       }
 
-      // Update LocalStorage cache
-      const data = localStorage.getItem(NOTIFICATIONS_KEY);
-      const list = data ? JSON.parse(data) : INITIAL_NOTIFICATIONS;
-      const updated = [newNotif, ...list.filter((n) => n.id !== notifId)];
-      localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(updated));
-      notifyDataChange('notifications', updated);
       return newNotif;
     } catch (e) {
       console.warn('Failed to add notification:', e);
@@ -3613,68 +5242,127 @@ Status           : ${doc.status || 'Verified'}
     }
   },
 
-  markAsRead: async (notifId) => {
+  markAsRead: async (notifId, userId = null, userEmail = null, role = null) => {
     try {
-      if (notifId) {
+      if (!notifId) return;
+      const uidTerm = String(userId || '').trim();
+      const emailTerm = String(userEmail || '').toLowerCase().trim();
+      const normRole = String(role || '').toLowerCase().trim();
+
+      if (db) {
         try {
-          await setDoc(doc(db, 'notifications', notifId), { isRead: true }, { merge: true });
+          await setDoc(doc(db, 'notifications', notifId), { isRead: true, readAt: new Date().toISOString() }, { merge: true });
         } catch (fsErr) {
           console.warn('Firestore markAsRead warning:', fsErr);
         }
       }
 
-      const data = localStorage.getItem(NOTIFICATIONS_KEY);
-      const list = data ? JSON.parse(data) : INITIAL_NOTIFICATIONS;
-      const updated = list.map((n) => (n.id === notifId ? { ...n, isRead: true } : n));
+      const raw = localStorage.getItem(NOTIFICATIONS_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      const updated = (Array.isArray(list) ? list : []).map((n) =>
+        n.id === notifId || n.notificationId === notifId ? { ...n, isRead: true } : n
+      );
       localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(updated));
+
+      if (uidTerm || emailTerm) {
+        const rolesToSync = Array.from(new Set([normRole, 'advocate', 'client', 'citizen', 'admin', 'user'].filter(Boolean)));
+        for (const r of rolesToSync) {
+          const scopedKey = getScopedNotificationsStorageKey(uidTerm, emailTerm, r);
+          try {
+            const rawScoped = localStorage.getItem(scopedKey);
+            if (!rawScoped) continue;
+            const sList = JSON.parse(rawScoped);
+            if (!Array.isArray(sList)) continue;
+            const sUpdated = sList.map((n) =>
+              n.id === notifId || n.notificationId === notifId ? { ...n, isRead: true } : n
+            );
+            localStorage.setItem(scopedKey, JSON.stringify(sUpdated));
+          } catch (_) {}
+        }
+      }
+
       notifyDataChange('notifications', updated);
     } catch (e) {
       console.warn('Failed to mark notification as read:', e);
     }
   },
 
-  markAllAsRead: async (advocateUid, advocateEmail) => {
+  markAllAsRead: async (userId, userEmail, role = null) => {
     try {
-      const data = localStorage.getItem(NOTIFICATIONS_KEY);
-      const list = data ? JSON.parse(data) : INITIAL_NOTIFICATIONS;
-      const updated = list.map((n) => {
-        const matches =
-          !advocateUid ||
-          n.userId === advocateUid ||
-          n.advocateUid === advocateUid ||
-          (advocateEmail && n.advocateEmail === advocateEmail) ||
-          (Array.isArray(n.targetRoles) && n.targetRoles.includes('advocate'));
+      const uidTerm = String(userId || '').trim();
+      const emailTerm = String(userEmail || '').toLowerCase().trim();
+      const normRole = String(role || '').toLowerCase().trim();
+
+      // Safety guard: never allow bulk-marking notifications across all users if no user context is passed
+      if (!uidTerm && !emailTerm && normRole !== 'admin') return;
+
+      const raw = localStorage.getItem(NOTIFICATIONS_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      const updated = (Array.isArray(list) ? list : []).map((n) => {
+        const matches = doesNotificationBelongToUser(n, { userId: uidTerm, userEmail: emailTerm, role: normRole });
         return matches ? { ...n, isRead: true } : n;
       });
       localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(updated));
+
+      const scopedKey = getScopedNotificationsStorageKey(uidTerm, emailTerm, normRole);
+      try {
+        const sList = JSON.parse(localStorage.getItem(scopedKey) || '[]');
+        const sUpdated = (Array.isArray(sList) ? sList : []).map((n) => ({ ...n, isRead: true }));
+        localStorage.setItem(scopedKey, JSON.stringify(sUpdated));
+      } catch (_) {}
+
       notifyDataChange('notifications', updated);
 
-      // Batch update Firestore docs in parallel
-      try {
-        const snap = await getDocs(collection(db, 'notifications'));
-        const updatePromises = [];
-        snap.forEach((docSnap) => {
-          const n = docSnap.data();
-          const matches =
-            !n.isRead &&
-            (!advocateUid ||
-              n.userId === advocateUid ||
-              n.advocateUid === advocateUid ||
-              (advocateEmail && n.advocateEmail === advocateEmail) ||
-              (Array.isArray(n.targetRoles) && n.targetRoles.includes('advocate')));
-          if (matches) {
-            updatePromises.push(updateDoc(doc(db, 'notifications', docSnap.id), { isRead: true }));
+      // Batch update only matching unread Firestore docs for this user
+      if (db) {
+        try {
+          const snap = await getDocs(collection(db, 'notifications'));
+          const updatePromises = [];
+          snap.forEach((docSnap) => {
+            const n = { id: docSnap.id, ...docSnap.data() };
+            if (!n.isRead && doesNotificationBelongToUser(n, { userId: uidTerm, userEmail: emailTerm, role: normRole })) {
+              updatePromises.push(updateDoc(doc(db, 'notifications', docSnap.id), { isRead: true }));
+            }
+          });
+          if (updatePromises.length > 0) {
+            await Promise.all(updatePromises);
           }
-        });
-        if (updatePromises.length > 0) {
-          await Promise.all(updatePromises);
+        } catch (fsErr) {
+          console.warn('Firestore markAllAsRead batch warning:', fsErr);
         }
-      } catch (fsErr) {
-        console.warn('Firestore markAllAsRead batch warning:', fsErr);
       }
     } catch (e) {
       console.warn('Failed to mark all as read:', e);
     }
+  },
+
+  clearUserNotifications: async (userId, userEmail, role = null) => {
+    try {
+      const uidTerm = String(userId || '').trim();
+      const emailTerm = String(userEmail || '').toLowerCase().trim();
+      const normRole = String(role || '').toLowerCase().trim();
+      if (!uidTerm && !emailTerm && normRole !== 'admin') return;
+
+      const scopedKey = getScopedNotificationsStorageKey(uidTerm, emailTerm, normRole);
+      localStorage.setItem(scopedKey, JSON.stringify([]));
+      const raw = localStorage.getItem(NOTIFICATIONS_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      const remaining = (Array.isArray(list) ? list : []).filter(
+        (n) => !doesNotificationBelongToUser(n, { userId: uidTerm, userEmail: emailTerm, role: normRole })
+      );
+      localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(remaining));
+      notifyDataChange('notifications', []);
+    } catch (_) {}
+  },
+
+  clearSessionCaches: () => {
+    try {
+      localStorage.removeItem(NOTIFICATIONS_KEY);
+      localStorage.removeItem(MESSAGES_KEY);
+      recentNotifCache.clear();
+      recentSendCache.clear();
+      notifyDataChange('session_cleared', null);
+    } catch (_) {}
   },
 
   // --- CITIZEN SAVED ARTICLES ---
@@ -4038,24 +5726,59 @@ Status           : ${doc.status || 'Verified'}
       console.warn('Firestore update legal aid failed:', e.message);
     }
 
-    // Notify Citizen
-    nyaySetuDataService.addNotification({
-      title: `Legal Aid Status: ${newStatus}`,
-      message: `Your application (${target.applicationId || target.id}) is now "${newStatus}". ${target.assignedAdvocate ? `Assigned counsel: ${target.assignedAdvocate}.` : ''}`,
-      category: 'ecourts',
-      targetRoles: ['citizen'],
-      clientEmail: target.applicantEmail,
+    // Notify ONLY the applicant Citizen
+    const applicantResolved = resolveUserRecord({
+      uid: target.applicantUid || target.citizenUid,
+      email: target.applicantEmail,
+      name: target.applicantName,
+      role: 'citizen',
     });
-
-    // Notify Advocate if assigned
-    if (target.assignedAdvocate && (newStatus === 'Advocate Assigned' || newStatus === 'In Progress')) {
+    if (applicantResolved.uid || applicantResolved.email) {
       nyaySetuDataService.addNotification({
-        title: `Free Legal Aid Case Assigned`,
-        message: `You have been appointed as pro bono legal counsel for ${target.applicantName} (${target.category}). Ref: ${target.applicationId || target.id}.`,
+        dedupeKey: `legal_aid_status_${target.id}_${newStatus}`,
+        title: `Legal Aid Status: ${newStatus}`,
+        message: `Your application (${target.applicationId || target.id}) is now "${newStatus}". ${target.assignedAdvocate ? `Assigned counsel: ${target.assignedAdvocate}.` : ''}`,
         category: 'ecourts',
-        targetRoles: ['advocate'],
-        clientEmail: target.applicantEmail,
+        notificationType: 'legal_aid',
+        senderRole: 'admin',
+        recipientUserId: applicantResolved.uid || '',
+        recipientEmail: applicantResolved.email || target.applicantEmail || '',
+        recipientRole: 'citizen',
+        targetRoles: ['citizen'],
+        clientEmail: applicantResolved.email || target.applicantEmail || '',
+        clientUid: applicantResolved.uid || '',
+        route: '/ecourts-search',
       });
+    }
+
+    // Notify ONLY the assigned Advocate if assigned
+    if (target.assignedAdvocate && (newStatus === 'Advocate Assigned' || newStatus === 'In Progress')) {
+      const assignedAdvName = typeof target.assignedAdvocate === 'object' ? target.assignedAdvocate.name : target.assignedAdvocate;
+      const assignedAdvEmail = typeof target.assignedAdvocate === 'object' ? target.assignedAdvocate.email : target.assignedAdvocateEmail;
+      const advResolved = resolveUserRecord({
+        uid: target.assignedAdvocateUid || '',
+        email: assignedAdvEmail,
+        name: assignedAdvName,
+        role: 'advocate',
+      });
+      if (advResolved.uid || advResolved.email) {
+        nyaySetuDataService.addNotification({
+          dedupeKey: `legal_aid_adv_${target.id}_${advResolved.uid || advResolved.email}`,
+          title: `Free Legal Aid Case Assigned`,
+          message: `You have been appointed as pro bono legal counsel for ${target.applicantName} (${target.category}). Ref: ${target.applicationId || target.id}.`,
+          category: 'ecourts',
+          notificationType: 'legal_aid',
+          senderRole: 'admin',
+          recipientUserId: advResolved.uid || '',
+          recipientEmail: advResolved.email || '',
+          recipientRole: 'advocate',
+          targetRoles: ['advocate'],
+          advocateUid: advResolved.uid || '',
+          advocateEmail: advResolved.email || '',
+          clientEmail: applicantResolved.email || target.applicantEmail || '',
+          route: '/ecourts-search',
+        });
+      }
     }
 
     notifyDataChange('legal_aid', updated);
@@ -4078,8 +5801,16 @@ Status           : ${doc.status || 'Verified'}
     const target = list.find((c) => c.id === caseId || c.caseNumber === caseId);
     if (!target) return null;
 
+    const advResolved = resolveUserRecord({
+      email: advocateEmail,
+      name: advocateName,
+      role: 'advocate',
+    });
+
     target.advocate = advocateName;
-    target.advocateEmail = advocateEmail;
+    target.advocateEmail = advResolved.email || advocateEmail;
+    target.advocateUid = advResolved.uid || target.advocateUid || '';
+    target.advocateId = advResolved.uid || target.advocateId || '';
     target.assignedAdvocate = advocateName;
 
     const updated = list.map((c) => (c.id === target.id ? target : c));
@@ -4089,7 +5820,7 @@ Status           : ${doc.status || 'Verified'}
       if (db) {
         await setDoc(
           doc(db, 'cases', target.id),
-          { ...target, advocate: advocateName, advocateEmail },
+          { ...target, advocate: advocateName, advocateEmail: target.advocateEmail, advocateUid: target.advocateUid },
           { merge: true }
         );
       }
@@ -4097,14 +5828,51 @@ Status           : ${doc.status || 'Verified'}
       console.warn('Firestore assign case failed:', e.message);
     }
 
-    nyaySetuDataService.addNotification({
-      title: `Advocate Assigned to Case`,
-      message: `${advocateName} has been assigned as counsel for case ${target.caseNumber} (${target.parties}).`,
-      category: 'hearings',
-      targetRoles: ['advocate', 'client'],
-      clientEmail: target.clientEmail,
-      caseNumber: target.caseNumber,
+    if (advResolved.uid || advResolved.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `case_assign_adv_${target.id}_${advResolved.uid || advResolved.email}`,
+        title: `Advocate Assigned to Case`,
+        message: `You have been assigned as counsel for case ${target.caseNumber} (${target.parties}).`,
+        category: 'hearings',
+        notificationType: 'case_update',
+        senderRole: 'admin',
+        recipientUserId: advResolved.uid || '',
+        recipientEmail: advResolved.email || '',
+        recipientRole: 'advocate',
+        targetRoles: ['advocate'],
+        advocateUid: advResolved.uid || '',
+        advocateEmail: advResolved.email || '',
+        relatedCaseId: target.id || target.caseNumber,
+        caseNumber: target.caseNumber,
+        route: '/cases',
+      });
+    }
+
+    const clientResolved = resolveUserRecord({
+      uid: target.clientUid || target.clientId,
+      email: target.clientEmail,
+      name: target.clientName || target.client,
+      role: 'client',
     });
+    if (clientResolved.uid || clientResolved.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `case_assign_cli_${target.id}_${advResolved.uid || advResolved.email}`,
+        title: `Advocate Assigned to Case`,
+        message: `${advocateName} has been assigned as counsel for case ${target.caseNumber} (${target.parties}).`,
+        category: 'hearings',
+        notificationType: 'case_update',
+        senderRole: 'admin',
+        recipientUserId: clientResolved.uid || '',
+        recipientEmail: clientResolved.email || '',
+        recipientRole: 'client',
+        targetRoles: ['client'],
+        clientUid: clientResolved.uid || '',
+        clientEmail: clientResolved.email || '',
+        relatedCaseId: target.id || target.caseNumber,
+        caseNumber: target.caseNumber,
+        route: '/cases',
+      });
+    }
 
     notifyDataChange('cases', updated);
     return target;
@@ -4138,14 +5906,41 @@ Status           : ${doc.status || 'Verified'}
       console.warn('Firestore update case status failed:', e.message);
     }
 
-    nyaySetuDataService.addNotification({
-      title: `Case Status: ${newStatus}`,
-      message: `Matter ${target.caseNumber} (${target.court}) is now marked as "${newStatus}".`,
-      category: 'hearings',
-      targetRoles: ['client', 'advocate'],
-      clientEmail: target.clientEmail,
-      caseNumber: target.caseNumber,
+    const clientResolved = resolveUserRecord({
+      uid: target.clientUid || target.clientId || target.citizenUid,
+      email: target.clientEmail,
+      name: target.clientName || target.client,
+      role: 'client',
     });
+    const advResolved = resolveUserRecord({
+      uid: target.advocateUid || target.advocateId,
+      email: target.advocateEmail,
+      name: target.advocateName || target.advocate,
+      role: 'advocate',
+    });
+
+    if (clientResolved.uid || clientResolved.email) {
+      nyaySetuDataService.addNotification({
+        dedupeKey: `case_status_${target.id}_${newStatus}`,
+        title: `Case Status: ${newStatus}`,
+        message: `Matter ${target.caseNumber} (${target.court}) is now marked as "${newStatus}".`,
+        category: 'hearings',
+        notificationType: 'case_update',
+        senderUserId: advResolved.uid || target.advocateUid || '',
+        senderRole: 'advocate',
+        senderName: advResolved.name || target.advocateName || 'Advocate',
+        senderEmail: advResolved.email || target.advocateEmail || '',
+        recipientUserId: clientResolved.uid || target.clientUid || '',
+        recipientEmail: clientResolved.email || target.clientEmail || '',
+        recipientRole: 'client',
+        targetRoles: ['client'],
+        clientEmail: clientResolved.email || target.clientEmail || '',
+        clientUid: clientResolved.uid || target.clientUid || '',
+        relatedCaseId: target.id || target.caseNumber,
+        caseNumber: target.caseNumber,
+        route: '/cases',
+      });
+    }
 
     notifyDataChange('cases', updated);
     return target;
@@ -4281,6 +6076,10 @@ Status           : ${doc.status || 'Verified'}
       message,
       targetRoles,
       category,
+      notificationType: 'system',
+      senderRole: 'admin',
+      recipientRole: Array.isArray(targetRoles) && targetRoles.length === 1 ? targetRoles[0] : 'all',
+      isBroadcast: true,
     });
   },
 };

@@ -448,14 +448,44 @@ export default function Sidebar({
   const [unreadMsgCount, setUnreadMsgCount] = useState(0);
 
   useEffect(() => {
+    const userId = user?.id || user?.uid || null;
+    const userEmail = user?.email || null;
+    const isMessagingRole =
+      normalizedRole === 'advocate' ||
+      normalizedRole === 'client' ||
+      normalizedRole === 'citizen';
+
+    if (!isMessagingRole || (!userEmail && !userId)) {
+      setUnreadMsgCount(0);
+      return;
+    }
+
+    setUnreadMsgCount(0);
+
     const updateUnread = () => {
-      const c = nyaySetuDataService.getUnreadMessagesCount(user?.email, user?.id || user?.uid);
+      const c = nyaySetuDataService.getUnreadMessagesCount(userEmail, userId, null, normalizedRole);
       setUnreadMsgCount(c);
     };
+
     updateUnread();
+    const unsubMessages = nyaySetuDataService.subscribeToMessages(
+      {
+        userEmail,
+        userUid: userId,
+        role: normalizedRole,
+      },
+      () => {
+        updateUnread();
+      }
+    );
     window.addEventListener(DATA_CHANGE_EVENT, updateUnread);
-    return () => window.removeEventListener(DATA_CHANGE_EVENT, updateUnread);
-  }, [user?.email, user?.id, user?.uid]);
+    window.addEventListener('storage', updateUnread);
+    return () => {
+      if (typeof unsubMessages === 'function') unsubMessages();
+      window.removeEventListener(DATA_CHANGE_EVENT, updateUnread);
+      window.removeEventListener('storage', updateUnread);
+    };
+  }, [user?.email, user?.id, user?.uid, normalizedRole]);
 
   // Determine which sections to render based on user role
   let currentSections = SIDEBAR_SECTIONS;

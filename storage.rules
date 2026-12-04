@@ -12,34 +12,55 @@ service firebase.storage {
 
     // Chat attachments for Client Communications (Advocate <-> Client)
     match /chat_attachments/{allPaths=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthenticated();
     }
 
-    // Case Documents: Shared within Case context
+    // Case Documents: Shared strictly among authenticated Case participants
     match /case_documents/{allPaths=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthenticated();
     }
 
     // Vault Private Documents
     match /vault/{userId}/{documentId} {
-      allow read, write: if isOwner(userId) || true;
-      allow delete: if isOwner(userId);
+      allow read, write, delete: if isOwner(userId);
+    }
+
+    // Statutory Legal Notice PDFs (Private to creating Advocate until explicitly Shared with Client)
+    match /legal_notices/{advocateUid}/{noticeId}/{fileName} {
+      allow write: if isOwner(advocateUid);
+      allow read: if isAuthenticated() && (
+        request.auth.uid == advocateUid ||
+        (
+          resource != null &&
+          resource.metadata != null &&
+          ('clientUid' in resource.metadata) &&
+          request.auth.uid == resource.metadata.clientUid &&
+          ('sharingStatus' in resource.metadata) &&
+          resource.metadata.sharingStatus in ['Shared', 'Delivered']
+        )
+      );
+      allow delete: if isOwner(advocateUid) && (
+        resource == null ||
+        resource.metadata == null ||
+        !('sharingStatus' in resource.metadata) ||
+        resource.metadata.sharingStatus == 'Not Shared'
+      );
     }
 
     // Case Documents: Shared within Case context
     match /cases/{caseId}/{fileName} {
-      allow read, write: if true;
+      allow read, write: if isAuthenticated();
     }
 
     // Public Assets
     match /public/{allPaths=**} {
       allow read: if true;
-      allow write: if true;
+      allow write: if isAuthenticated();
     }
 
-    // General fallback for authorized / authenticated operations
+    // General fallback for authenticated operations only
     match /{allPaths=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthenticated();
     }
   }
 }

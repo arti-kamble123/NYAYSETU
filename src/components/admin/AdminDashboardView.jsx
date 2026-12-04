@@ -96,7 +96,7 @@ export default function AdminDashboardView({
     setLegalAidList(nyaySetuDataService.getLegalAidRequests());
     setSubscriptions(nyaySetuDataService.getSubscriptions());
     setPayments(nyaySetuDataService.getPayments());
-    setDocuments(nyaySetuDataService.getDocuments('advocate'));
+    setDocuments(nyaySetuDataService.getDocuments('admin'));
     setNotifications(nyaySetuDataService.getNotifications('admin'));
     setActivityLogs(nyaySetuDataService.getActivityLogs());
     setSettings(nyaySetuDataService.getSystemSettings());
@@ -105,10 +105,19 @@ export default function AdminDashboardView({
 
   useEffect(() => {
     reloadData();
+    const adminUid = currentUser?.uid || currentUser?.id || 'admin_1';
+    const adminEmail = currentUser?.email || 'admin@nyaysetu.in';
+    const unsubNotifs = nyaySetuDataService.subscribeToUserNotifications(
+      { userId: adminUid, userEmail: adminEmail, role: 'admin' },
+      (notifs) => setNotifications(Array.isArray(notifs) ? notifs : [])
+    );
     const handleSync = () => reloadData();
     window.addEventListener(DATA_CHANGE_EVENT, handleSync);
-    return () => window.removeEventListener(DATA_CHANGE_EVENT, handleSync);
-  }, []);
+    return () => {
+      if (typeof unsubNotifs === 'function') unsubNotifs();
+      window.removeEventListener(DATA_CHANGE_EVENT, handleSync);
+    };
+  }, [currentUser?.id, currentUser?.uid, currentUser?.email]);
 
   // ==========================================
   // 1. ADMIN DASHBOARD OVERVIEW (KPIs & Metrics)
